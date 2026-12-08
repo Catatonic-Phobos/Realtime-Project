@@ -645,9 +645,11 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
             // faders stays clear.
             const float kw = 20.0f * s, kh = 24.0f * s;
             const int knobRad = std::max(2, (int)(3.5f * s + 0.5f));
-            SolidBrush tileBody(Color(255, 8, 9, 11));
-            SolidBrush motif(Color(255, 235, 238, 244));
-            Pen tileRim(Color(255, 64, 70, 84), 1.0f);
+            // Light fader button: negative of the classic black tile
+            // (light body, dark motif) so the cap pops on the dark track.
+            SolidBrush tileBody(Color(255, 247, 246, 244));
+            SolidBrush motif(Color(255, 20, 17, 11));
+            Pen tileRim(Color(255, 191, 185, 171), 1.0f);
             auto drawKnob = [&](const RECT& track, int knobY) {
                 const float kx = track.left + trackW / 2.0f - kw / 2.0f;
                 const float ky = knobY - kh / 2.0f;
