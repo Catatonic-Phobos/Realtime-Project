@@ -1,0 +1,17 @@
+Patchbay (Realtime Project) - Licenca de uso
+
+1. O codigo do Patchbay (PatchbayTray.exe, AsioMixer6Ch.dll) e fornecido
+   "no estado em que se encontra", sem garantias de qualquer tipo. Voce pode
+   usar, copiar e modificar livremente para seus proprios fins, inclusive
+   comerciais, desde que esta nota seja mantida junto da distribuicao.
+   Autores: Projeto Realtime / Admar Sabaz. Copyright (c) 2026.
+
+2. VB-Cable (VB-Audio Virtual Cable) NAO vem embutido neste instalador.
+   Quando necessario, ele e baixado no momento da instalacao direto do site
+   oficial do fabricante (https://www.vb-audio.com) e instalado a partir do
+   pacote original, nao modificado. VB-Cable e "donationware" de VB-Audio
+   Software; todos os direitos sao do fabricante. Se o VB-Cable for util
+   para voce, considere doar no site oficial.
+
+3. Sem garantia: este software altera prioridades de processo e instala um
+   driver ASIO virtual. Use por sua conta e risco.

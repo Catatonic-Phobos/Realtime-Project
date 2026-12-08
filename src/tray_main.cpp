@@ -12,7 +12,9 @@
 #include "wasapi_engine.h"
 #include "mixer_gui.h"
 #include "ipc_server.h"
+#include "update_check.h"
 #include "debug_log.h"
+#include "i18n.h"
 
 namespace {
 
@@ -22,8 +24,11 @@ constexpr wchar_t kClassName[] = L"PatchbayTrayMsgWnd";
 
 NOTIFYICONDATAW g_nid = {};
 WasapiEngine* g_engine = nullptr;
+bool g_updateAvailable = false;
+wchar_t g_updateVersion[32] = L"";
 
 void OpenPanel() {
+    dbglog::Writef("tray: open panel requested");
     WasapiEngine* engine = g_engine;
     std::thread([engine]() {
         ShowMixerWindow(nullptr, engine);
@@ -38,18 +43,35 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             POINT pt;
             GetCursorPos(&pt);
             HMENU menu = CreatePopupMenu();
-            AppendMenuW(menu, MF_STRING, 1, L"Abrir Patchbay");
+            AppendMenuW(menu, MF_STRING, 1, TR(T_TrayOpen));
+            AppendMenuW(menu, MF_STRING, 3, TR(T_TrayCheck));
             AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-            AppendMenuW(menu, MF_STRING, 2, L"Sair");
+            AppendMenuW(menu, MF_STRING, 2, TR(T_TrayExit));
             SetForegroundWindow(hwnd);
             int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, hwnd, nullptr);
             DestroyMenu(menu);
             if (cmd == 1) OpenPanel();
+            if (cmd == 3) CheckForUpdateAsync(hwnd, true);
             if (cmd == 2) {
                 dbglog::Writef("tray: exit requested");
                 PostQuitMessage(0);
             }
+        } else if (lParam == NIN_BALLOONUSERCLICK && g_updateAvailable) {
+            ShellExecuteW(nullptr, L"open", UpdateReleasesUrl(), nullptr, nullptr, SW_SHOWNORMAL);
         }
+        return 0;
+    }
+    if (msg == WM_APP_UPDATEFOUND) {
+        g_updateAvailable = true;
+        swprintf_s(g_updateVersion, L"v%d.%d.%d", (int)wParam, HIWORD(lParam), LOWORD(lParam));
+        NOTIFYICONDATAW nid = g_nid;
+        nid.uFlags = NIF_INFO;
+        nid.dwInfoFlags = NIIF_INFO;
+        nid.uTimeout = 15000;
+        wcscpy_s(nid.szInfoTitle, TR(T_BalloonTitle));
+        wcscpy_s(nid.szInfo, TR(T_BalloonBody));
+        Shell_NotifyIconW(NIM_MODIFY, &nid);
+        dbglog::Writef("tray: update found %ls", g_updateVersion);
         return 0;
     }
     if (msg == WM_DESTROY) {
@@ -69,6 +91,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
     }
 
     dbglog::Writef("tray: starting");
+
+    LoadLangPref(); // shared with the panel; tray menus/balloons use it too
 
     // Audio host: keep above normal applications (REALTIME would starve the
     // OS and needs admin; HIGH_PRIORITY_CLASS + MMCSS "Pro Audio" is the
@@ -96,8 +120,12 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
     g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAYICON;
     g_nid.hIcon = LoadIconW(nullptr, (LPCWSTR)IDI_APPLICATION);
-    wcscpy_s(g_nid.szTip, L"Patchbay (ASIO Mixer 6Ch)");
+    wcscpy_s(g_nid.szTip, L"Patchb@y (ASIO Mixer 6Ch)");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
+
+    // Non-blocking GitHub update check (recommendation only, once per session
+    // window; see update_check.cpp).
+    CheckForUpdateAsync(hwnd, false);
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0)) {

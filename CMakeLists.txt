@@ -4,6 +4,12 @@ project(AsioMixer6Ch LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# i18n string tables carry non-ASCII text (Cyrillic, CJK, Arabic, Devanagari);
+# /utf-8 makes MSVC read sources as UTF-8 regardless of the system code page.
+if(MSVC)
+    add_compile_options(/utf-8)
+endif()
+
 # ASIO Driver DLL: thin IPC client. The engine lives in PatchbayTray.exe.
 add_library(AsioMixer6Ch SHARED
     src/dllmain.cpp
@@ -27,6 +33,7 @@ add_executable(PatchbayTray WIN32
     src/ipc_server.cpp
     src/mixer_gui.cpp
     src/wasapi_engine.cpp
+    src/update_check.cpp
 )
 
 target_include_directories(PatchbayTray PRIVATE src)
@@ -43,4 +50,5 @@ target_link_libraries(PatchbayTray PRIVATE
     comdlg32
     winmm
     shell32
+    winhttp
 )

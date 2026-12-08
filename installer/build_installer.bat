@@ -1,0 +1,29 @@
+@echo off
+rem ---------------------------------------------------------------
+rem Build the Patchbay Setup.exe (Release binaries + NSIS script).
+rem Optional: set NSIS_BIN to the folder containing makensis.exe.
+rem ---------------------------------------------------------------
+setlocal
+cd /d "%~dp0.."
+
+if not exist "build\Release\PatchbayTray.exe" (
+    echo [build] Release binaries missing - compiling...
+    cmake -B build -A x64 || exit /b 1
+    cmake --build build --config Release || exit /b 1
+)
+
+set "NSIS_EXE="
+if defined NSIS_BIN if exist "%NSIS_BIN%\makensis.exe" set "NSIS_EXE=%NSIS_BIN%\makensis.exe"
+if not defined NSIS_EXE if exist "%ProgramFiles(x86)%\NSIS\makensis.exe" set "NSIS_EXE=%ProgramFiles(x86)%\NSIS\makensis.exe"
+if not defined NSIS_EXE if exist "%ProgramFiles%\NSIS\makensis.exe" set "NSIS_EXE=%ProgramFiles%\NSIS\makensis.exe"
+if not defined NSIS_EXE if exist "%~dp0..\.scratch\inno\nsis-3.11\Bin\makensis.exe" set "NSIS_EXE=%~dp0..\.scratch\inno\nsis-3.11\Bin\makensis.exe"
+if not defined NSIS_EXE (
+    echo NSIS not found. Install NSIS 3.x or set NSIS_BIN.
+    exit /b 1
+)
+
+if not exist dist mkdir dist
+echo [installer] Compiling with %NSIS_EXE% ...
+"%NSIS_EXE%" "installer\patchbay.nsi" || exit /b 1
+echo [installer] OK: dist\Patchbay-Setup-1.3.0.exe
+endlocal
