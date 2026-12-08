@@ -87,6 +87,9 @@ private:
 } // namespace
 
 void WasapiEngine::OnWindowsVolumeChanged(float v, bool muted) {
+    if (m_masterMuted.load() != muted) {
+        dbglog::Writef("volume sync: OS mute -> %d (Master follows)", (int)muted);
+    }
     m_masterGain.store(std::clamp(v, 0.0f, 1.0f));
     m_masterMuted.store(muted);
 }
@@ -328,6 +331,7 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
         dbglog::Writef("engine thread: CoInitializeEx hr=0x%08lX", cohr);
         DWORD taskIndex = 0;
         HANDLE hTask = AvSetMmThreadCharacteristicsW(L"Pro Audio", &taskIndex);
+        if (hTask) AvSetMmThreadPriority(hTask, AVRT_PRIORITY_CRITICAL);
 
         IMMDeviceEnumerator* pEnum = nullptr;
         {
@@ -618,6 +622,12 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                                     for (UINT32 f = 0; f < numFrames; ++f) {
                                         float l = src[f * ch];
                                         float r = (ch > 1) ? src[f * ch + 1] : l;
+                                        if (m_inputs[i].monoFold) {
+                                            // Static MONO: whichever channel carries
+                                            // signal is mirrored into the silent one.
+                                            if (l == 0.0f && r != 0.0f) l = r;
+                                            else if (r == 0.0f && l != 0.0f) r = l;
+                                        }
                                         pL = std::max(pL, std::fabs(l));
                                         pR = std::max(pR, std::fabs(r));
                                         tempIn[f * 2] = m_inputs[i].mutedL ? 0.0f : (l * m_inputs[i].gainL);

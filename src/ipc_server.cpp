@@ -3,6 +3,7 @@
 #include "wasapi_engine.h"
 #include "mixer_gui.h"
 #include "debug_log.h"
+#include <avrt.h>
 #include <thread>
 #include <atomic>
 #include <cstring>
@@ -27,6 +28,10 @@ std::atomic<bool> g_serverRun{false};
 WasapiEngine* g_engine = nullptr;
 
 void PumpThread(ConnState* cs) {
+    // Bridge audio mover: MMCSS "Pro Audio" keeps it above GUI load.
+    DWORD taskIndex = 0;
+    HANDLE hTask = AvSetMmThreadCharacteristicsW(L"Pro Audio", &taskIndex);
+    if (hTask) AvSetMmThreadPriority(hTask, AVRT_PRIORITY_CRITICAL);
     BridgeEntry* b = cs->bridge;
     WasapiEngine* engine = cs->engine;
     std::vector<float> tmp(4096 * 2, 0.0f);
@@ -51,6 +56,7 @@ void PumpThread(ConnState* cs) {
         }
         if (!any) Sleep(1);
     }
+    if (hTask) AvRevertMmThreadCharacteristics(hTask);
     dbglog::Writef("pump: exit");
 }
 

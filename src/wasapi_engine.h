@@ -39,6 +39,10 @@ struct InputChannelConfig {
     float peakL = 0.0f;
     float peakR = 0.0f;
     MonitorState monitor = MonitorState::On;
+
+    // Static MONO toggle (strip button): mirrors the active channel into the
+    // silent one frame-by-frame (guitar/mic sources). No detection, no state.
+    bool monoFold = false;
     // Note: for RETURN_INDEX the inputDeviceIndex indexes the OUTPUT device list instead,
     // because the Return strip captures the loopback of a render endpoint.
 };

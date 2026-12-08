@@ -70,6 +70,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
 
     dbglog::Writef("tray: starting");
 
+    // Audio host: keep above normal applications (REALTIME would starve the
+    // OS and needs admin; HIGH_PRIORITY_CLASS + MMCSS "Pro Audio" is the
+    // standard combination for professional audio hosts).
+    SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
+
     g_engine = &WasapiEngine::Instance();
     LoadLastPatchIfAny(g_engine);
     g_engine->Start(48000, 256);

@@ -30,6 +30,7 @@ struct StripLayout {
     RECT muteBtnL;
     RECT muteBtnR;
     RECT monitorBtn; // tri-state monitor button (input strips only)
+    RECT monoToggle; // static MONO/STEREO channel fold (input strips only)
 };
 
 static void ComputeLayout(const RECT& rc, StripLayout outStrips[kTotalStrips]) {
@@ -58,6 +59,7 @@ static void ComputeLayout(const RECT& rc, StripLayout outStrips[kTotalStrips]) {
         s.muteBtnL = { leftX - 18, stripTop + stripH - 40, leftX + 18, stripTop + stripH - 14 };
         s.muteBtnR = { rightX - 18, stripTop + stripH - 40, rightX + 18, stripTop + stripH - 14 };
         s.monitorBtn = { leftX - 18, stripTop + stripH - 40, rightX + 18, stripTop + stripH - 14 };
+        s.monoToggle = { leftX - 18, stripTop + stripH - 58, rightX + 18, stripTop + stripH - 44 };
     }
 }
 
@@ -230,6 +232,13 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
 
         // Monitor button (input strips): tri-state MON / DAW / MUTE
         if (isInput && !isMasterOut) {
+            // Static MONO/STEREO channel fold toggle (sits above the monitor row)
+            bool mono = g_engine && g_engine->GetInputChannel(idx).monoFold;
+            SolidBrush monoBrush(mono ? Color(255, 230, 150, 40) : Color(255, 55, 60, 68));
+            g.FillRectangle(&monoBrush, s.monoToggle.left, s.monoToggle.top, s.monoToggle.right - s.monoToggle.left, s.monoToggle.bottom - s.monoToggle.top);
+            g.DrawString(mono ? L"MONO" : L"STEREO", -1, &smallFont,
+                         PointF((REAL)(s.monoToggle.left + 10), (REAL)(s.monoToggle.top + 1)), &textWhite);
+
             const wchar_t* label = L"MON";
             Color bg(255, 60, 180, 75);
             if (g_engine) {
@@ -240,6 +249,12 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
             SolidBrush monBrush(bg);
             g.FillRectangle(&monBrush, s.monitorBtn.left, s.monitorBtn.top, s.monitorBtn.right - s.monitorBtn.left, s.monitorBtn.bottom - s.monitorBtn.top);
             g.DrawString(label, -1, &btnFont, PointF((REAL)(s.monitorBtn.left + 18), (REAL)(s.monitorBtn.top + 6)), &textWhite);
+        } else if (isMasterOut) {
+            // Single MUTE button spanning both faders (Master has one mute)
+            bool muted = mutedL; // master mute mirrors into both
+            SolidBrush muteBrush(muted ? Color(255, 215, 55, 55) : Color(255, 55, 60, 68));
+            g.FillRectangle(&muteBrush, s.monitorBtn.left, s.monitorBtn.top, s.monitorBtn.right - s.monitorBtn.left, s.monitorBtn.bottom - s.monitorBtn.top);
+            g.DrawString(L"MUTE", -1, &btnFont, PointF((REAL)(s.monitorBtn.left + 18), (REAL)(s.monitorBtn.top + 6)), &textWhite);
         } else {
             SolidBrush muteBrushL(mutedL ? Color(255, 215, 55, 55) : Color(255, 55, 60, 68));
             SolidBrush muteBrushR(mutedR ? Color(255, 215, 55, 55) : Color(255, 55, 60, 68));
@@ -382,7 +397,15 @@ static bool LoadRoutesFromFile(WasapiEngine* engine, const wchar_t* filePath) {
                 int mon = 2;
                 iss >> mon;
                 ch.monitor = (MonitorState)std::clamp(mon, 0, 2);
-                iss >> devId; // optional device id after MON
+                std::wstring t2;
+                if (iss >> t2 && t2 == L"FOLD") {
+                    int fold = 0;
+                    iss >> fold;
+                    ch.monoFold = (fold != 0);
+                    iss >> devId; // optional device id after FOLD
+                } else {
+                    devId = t2;
+                }
             } else {
                 ch.monitor = (mL && mR) ? MonitorState::Off : MonitorState::On;
                 devId = tag; // token already read; it is the device id (or empty)
@@ -454,7 +477,7 @@ static void SaveRoutesDialog(HWND hwnd) {
         }
         bool inMuted = (ch.monitor == MonitorState::Off);
         out << ch.gainL << L" " << ch.gainR << L" " << (inMuted ? 1 : 0) << L" " << (inMuted ? 1 : 0)
-            << L" MON " << (int)ch.monitor;
+            << L" MON " << (int)ch.monitor << L" FOLD " << (ch.monoFold ? 1 : 0);
         // The Return strip's index refers to the OUTPUT (render) device list
         std::wstring devId = (i == WasapiEngine::RETURN_INDEX)
             ? idFor(outputs, ch.inputDeviceIndex) : idFor(inputs, ch.inputDeviceIndex);
@@ -640,8 +663,14 @@ static LRESULT CALLBACK MixerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     InvalidateRect(hwnd, nullptr, FALSE);
                     return 0;
                 }
-                if ((PtInRect(&s.muteBtnL, pt) || PtInRect(&s.muteBtnR, pt)) && i == kMasterStrip && g_engine) {
+                if (PtInRect(&s.monitorBtn, pt) && i == kMasterStrip && g_engine) {
                     g_engine->SetMasterMuted(!g_engine->IsMasterMuted());
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                if (PtInRect(&s.monoToggle, pt) && isInput && g_engine) {
+                    auto& ch = g_engine->GetInputChannel(idx);
+                    ch.monoFold = !ch.monoFold;
                     InvalidateRect(hwnd, nullptr, FALSE);
                     return 0;
                 }

@@ -17,6 +17,7 @@ target_link_libraries(AsioMixer6Ch PRIVATE
     ole32
     uuid
     user32
+    avrt
 )
 
 # PatchbayTray: autostart host process. Owns the WASAPI engine, the patchbay

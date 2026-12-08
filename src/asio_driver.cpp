@@ -1,5 +1,6 @@
 #include "asio_driver.h"
 #include "debug_log.h"
+#include <avrt.h>
 #include <string>
 #include <cstring>
 #include <cstdio>
@@ -385,7 +386,15 @@ void AsioMixerDriver::StartStreaming() {
     if (m_bufferFrames <= 0 || !m_bridge) return;
     if (m_streaming.exchange(true)) return;
     dbglog::Writef("StartStreaming: thread launching");
-    m_streamThread = std::thread(&AsioMixerDriver::StreamingLoop, this);
+    // The streaming loop is the DAW's pacing clock; run it under the MMCSS
+    // "Pro Audio" task so GUI/processing load inside the host can't starve it.
+    m_streamThread = std::thread([this]() {
+        DWORD taskIndex = 0;
+        HANDLE hTask = AvSetMmThreadCharacteristicsW(L"Pro Audio", &taskIndex);
+        if (hTask) AvSetMmThreadPriority(hTask, AVRT_PRIORITY_CRITICAL);
+        StreamingLoop();
+        if (hTask) AvRevertMmThreadCharacteristics(hTask);
+    });
 }
 
 void AsioMixerDriver::StopStreaming() {
