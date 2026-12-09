@@ -9,7 +9,7 @@ Unicode true
 !include "x64.nsh"
 
 !define PRODUCT_NAME      "Patchb@y"
-!define PRODUCT_VERSION   "1.4.4"
+!define PRODUCT_VERSION   "1.4.5"
 !define PRODUCT_PUBLISHER "Realtime Project"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Patchbay"
 
@@ -27,10 +27,10 @@ SetCompressor /SOLID lzma
 InstType "Full (recommended)"
 InstType "Minimal"
 
-VIProductVersion "1.4.4.0"
+VIProductVersion "1.4.5.0"
 VIAddVersionKey /LANG=1033 "ProductName" "Patchb@y"
-VIAddVersionKey /LANG=1033 "FileVersion" "1.4.4.0"
-VIAddVersionKey /LANG=1033 "ProductVersion" "1.4.4.0"
+VIAddVersionKey /LANG=1033 "FileVersion" "1.4.5.0"
+VIAddVersionKey /LANG=1033 "ProductVersion" "1.4.5.0"
 VIAddVersionKey /LANG=1033 "CompanyName" "Realtime Project"
 VIAddVersionKey /LANG=1033 "FileDescription" "Patchb@y Setup - Virtual Audio Patchbay"
 VIAddVersionKey /LANG=1033 "LegalCopyright" "(c) 2026 Realtime Project. VB-Cable by VB-Audio (downloaded at install time)."
@@ -158,6 +158,12 @@ Section "Patchb@y (ASIO driver + audio service)" SEC_CORE
     WriteRegDWORD HKLM "${UNINST_KEY}" "EstimatedSize" 0x00020000
 
     WriteUninstaller "$INSTDIR\Uninstall.exe"
+
+    ; Self-update runs this Setup with /S, which skips the Finish page - so
+    ; bring the audio service back up directly when installing silently.
+    ${If} ${Silent}
+        Exec '"$INSTDIR\PatchbayTray.exe"'
+    ${EndIf}
 SectionEnd
 
 ; ---------------------------------------------------------------------------

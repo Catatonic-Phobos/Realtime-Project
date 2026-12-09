@@ -26,6 +26,7 @@ NOTIFYICONDATAW g_nid = {};
 WasapiEngine* g_engine = nullptr;
 bool g_updateAvailable = false;
 wchar_t g_updateVersion[32] = L"";
+int g_updateVer[3] = {0, 0, 0};
 
 void OpenPanel() {
     dbglog::Writef("tray: open panel requested");
@@ -33,6 +34,23 @@ void OpenPanel() {
     std::thread([engine]() {
         ShowMixerWindow(nullptr, engine);
     }).detach();
+}
+
+void ShowTrayBalloon(const wchar_t* title, const wchar_t* body) {
+    NOTIFYICONDATAW nid = g_nid;
+    nid.uFlags = NIF_INFO;
+    nid.dwInfoFlags = NIIF_INFO;
+    nid.uTimeout = 15000;
+    wcscpy_s(nid.szInfoTitle, title);
+    wcscpy_s(nid.szInfo, body);
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
+void StartSelfUpdate() {
+    wchar_t body[160];
+    swprintf_s(body, TR(T_BalloonDownloading), g_updateVer[0], g_updateVer[1], g_updateVer[2]);
+    ShowTrayBalloon(TR(T_BalloonTitle), body);
+    BeginSelfUpdate(nullptr, g_updateVer);
 }
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -44,6 +62,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             GetCursorPos(&pt);
             HMENU menu = CreatePopupMenu();
             AppendMenuW(menu, MF_STRING, 1, TR(T_TrayOpen));
+            if (g_updateAvailable) {
+                wchar_t item[96];
+                swprintf_s(item, TR(T_TrayInstall), g_updateVer[0], g_updateVer[1], g_updateVer[2]);
+                AppendMenuW(menu, MF_STRING, 4, item);
+            }
             AppendMenuW(menu, MF_STRING, 3, TR(T_TrayCheck));
             AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
             AppendMenuW(menu, MF_STRING, 2, TR(T_TrayExit));
@@ -52,18 +75,23 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             DestroyMenu(menu);
             if (cmd == 1) OpenPanel();
             if (cmd == 3) CheckForUpdateAsync(hwnd, true);
+            if (cmd == 4) StartSelfUpdate();
             if (cmd == 2) {
                 dbglog::Writef("tray: exit requested");
                 PostQuitMessage(0);
             }
         } else if (lParam == NIN_BALLOONUSERCLICK && g_updateAvailable) {
-            ShellExecuteW(nullptr, L"open", UpdateReleasesUrl(), nullptr, nullptr, SW_SHOWNORMAL);
+            // Balloon click = download and install in place.
+            StartSelfUpdate();
         }
         return 0;
     }
     if (msg == WM_APP_UPDATEFOUND) {
         g_updateAvailable = true;
-        swprintf_s(g_updateVersion, L"v%d.%d.%d", (int)wParam, HIWORD(lParam), LOWORD(lParam));
+        g_updateVer[0] = (int)wParam;
+        g_updateVer[1] = HIWORD(lParam);
+        g_updateVer[2] = LOWORD(lParam);
+        swprintf_s(g_updateVersion, L"v%d.%d.%d", g_updateVer[0], g_updateVer[1], g_updateVer[2]);
         NOTIFYICONDATAW nid = g_nid;
         nid.uFlags = NIF_INFO;
         nid.dwInfoFlags = NIIF_INFO;
@@ -72,6 +100,16 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         wcscpy_s(nid.szInfo, TR(T_BalloonBody));
         Shell_NotifyIconW(NIM_MODIFY, &nid);
         dbglog::Writef("tray: update found %ls", g_updateVersion);
+        return 0;
+    }
+    if (msg == WM_APP_UPDATE_LAUNCHED) {
+        ShowTrayBalloon(TR(T_BalloonTitle), TR(T_BalloonInstalling));
+        dbglog::Writef("tray: update downloaded, installer running");
+        return 0;
+    }
+    if (msg == WM_APP_UPDATE_FAILED) {
+        ShowTrayBalloon(TR(T_BalloonTitle), TR(T_BalloonDlFailed));
+        dbglog::Writef("tray: update download failed");
         return 0;
     }
     if (msg == WM_DESTROY) {
@@ -126,9 +164,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
     wcscpy_s(g_nid.szTip, L"Patchb@y");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 
-    // Non-blocking GitHub update check (recommendation only, once per session
-    // window; see update_check.cpp).
-    CheckForUpdateAsync(hwnd, false);
+    // Non-blocking GitHub update check. Runs on every open of the tray
+    // (logon or manual start), per spec; the network call is cheap and the
+    // panel's File > Update covers manual checks too.
+    CheckForUpdateAsync(hwnd, true);
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0)) {

@@ -39,9 +39,13 @@ enum {
     T_UpdTitle,       // update dialog title
     T_TrayOpen,       // tray menu: open panel
     T_TrayCheck,      // tray menu: check for updates
+    T_TrayInstall,    // tray menu: install update (printf: %d.%d.%d)
     T_TrayExit,       // tray menu: exit
     T_BalloonTitle,   // tray balloon title
     T_BalloonBody,    // tray balloon body
+    T_BalloonDownloading, // balloon: downloading update (printf: %d.%d.%d)
+    T_BalloonInstalling,  // balloon: downloaded, installer running
+    T_BalloonDlFailed,    // balloon: download failed
     T_Language,       // Settings submenu label
     T_AddStrip,       // "+" button tooltip (input group)
     T_RemoveStrip,    // "-" button tooltip (input group)
@@ -80,16 +84,16 @@ inline const wchar_t* const kStrings[T_StringCount][kLangCount] = {
       L"Demnächst", L"Скоро", L"敬请期待", L"準備中",
       L"قريباً", L"जल्द आ रहा है" },
     // T_UpdNew (printf format: remote version %d.%d.%d, installed %ls)
-    { L"New version available: v%d.%d.%d (installed: %ls).\n\nOpen the releases page now?",
-      L"Nova versão disponível: v%d.%d.%d (instalada: %ls).\n\nAbrir a página de releases agora?",
-      L"Nueva versión disponible: v%d.%d.%d (instalada: %ls).\n\n¿Abrir la página de releases ahora?",
-      L"Nouvelle version disponible : v%d.%d.%d (installée : %ls).\n\nOuvrir la page des releases maintenant ?",
-      L"Neue Version verfügbar: v%d.%d.%d (installiert: %ls).\n\nRelease-Seite jetzt öffnen?",
-      L"Доступна новая версия: v%d.%d.%d (установлена: %ls).\n\nОткрыть страницу загрузок сейчас?",
-      L"发现新版本：v%d.%d.%d（当前安装：%ls）。\n\n现在打开发布页吗？",
-      L"新しいバージョンがあります：v%d.%d.%d（インストール済み：%ls）。\n\nリリースページを開きますか？",
-      L"يوجد إصدار جديد: v%d.%d.%d (المثبّت: %ls).\n\nفتح صفحة الإصدارات الآن؟",
-      L"नया संस्करण उपलब्ध: v%d.%d.%d (इंस्टॉल्ड: %ls)।\n\nरिलीज़ पेज अभी खोलें?" },
+    { L"New version available: v%d.%d.%d (installed: %ls).\n\nDownload and install now?",
+      L"Nova versão disponível: v%d.%d.%d (instalada: %ls).\n\nBaixar e instalar agora?",
+      L"Nueva versión disponible: v%d.%d.%d (instalada: %ls).\n\n¿Descargar e instalar ahora?",
+      L"Nouvelle version disponible : v%d.%d.%d (installée : %ls).\n\nTélécharger et installer maintenant ?",
+      L"Neue Version verfügbar: v%d.%d.%d (installiert: %ls).\n\nJetzt herunterladen und installieren?",
+      L"Доступна новая версия: v%d.%d.%d (установлена: %ls).\n\nСкачать и установить сейчас?",
+      L"发现新版本：v%d.%d.%d（当前安装：%ls）。\n\n现在下载并安装吗？",
+      L"新しいバージョンがあります：v%d.%d.%d（インストール済み：%ls）。\n\n今すぐダウンロードしてインストールしますか？",
+      L"يوجد إصدار جديد: v%d.%d.%d (المثبّت: %ls).\n\nالتنزيل والتثبيت الآن؟",
+      L"नया संस्करण उपलब्ध: v%d.%d.%d (इंस्टॉल्ड: %ls)।\n\nअभी डाउनलोड और इंस्टॉल करें?" },
     // T_UpdLatest
     { L"You are already on the latest version.",
       L"Você já está na versão mais recente.",
@@ -136,16 +140,49 @@ inline const wchar_t* const kStrings[T_StringCount][kLangCount] = {
       L"Patchb@y - 建议更新", L"Patchb@y - アップデート推奨",
       L"Patchb@y - يوصى بالتحديث", L"Patchb@y - अपडेट अनुशंसित" },
     // T_BalloonBody
-    { L"A newer version is available on GitHub. The update is recommended, not required. Click here to open the page.",
-      L"Existe uma versão mais nova no GitHub. A atualização é recomendada, não obrigatória. Clique aqui para abrir a página.",
-      L"Hay una versión más nueva en GitHub. La actualización es recomendada, no obligatoria. Haga clic aquí para abrir la página.",
-      L"Une version plus récente est disponible sur GitHub. La mise à jour est recommandée, pas obligatoire. Cliquez ici pour ouvrir la page.",
-      L"Eine neuere Version ist auf GitHub verfügbar. Das Update ist empfohlen, nicht erforderlich. Hier klicken, um die Seite zu öffnen.",
-      L"На GitHub доступна более новая версия. Обновление рекомендуется, но не обязательно. Нажмите здесь, чтобы открыть страницу.",
-      L"GitHub 上有更新的版本。建议更新，但非强制。点击此处打开页面。",
-      L"GitHub に新しいバージョンがあります。アップデートは推奨されますが必須ではありません。ここをクリックしてページを開いてください。",
-      L"يوجد إصدار أحدث على GitHub. التحديث موصى به وليس إلزامياً. انقر هنا لفتح الصفحة.",
-      L"GitHub पर नया संस्करण उपलब्ध है। अपडेट अनुशंसित है, अनिवार्य नहीं। पेज खोलने के लिए यहाँ क्लिक करें।" },
+    { L"A newer version is available on GitHub. Click here to download and install it automatically.",
+      L"Existe uma versão mais nova no GitHub. Clique aqui para baixar e instalar automaticamente.",
+      L"Hay una versión más nueva en GitHub. Haga clic aquí para descargarla e instalarla automáticamente.",
+      L"Une version plus récente est disponible sur GitHub. Cliquez ici pour la télécharger et l'installer automatiquement.",
+      L"Eine neuere Version ist auf GitHub verfügbar. Hier klicken, um sie automatisch herunterzuladen und zu installieren.",
+      L"На GitHub доступна более новая версия. Нажмите здесь, чтобы скачать и установить её автоматически.",
+      L"GitHub 上有更新的版本。点击此处自动下载并安装。",
+      L"GitHub に新しいバージョンがあります。ここをクリックすると自動でダウンロードしてインストールします。",
+      L"يوجد إصدار أحدث على GitHub. انقر هنا لتنزيله وتثبيته تلقائياً.",
+      L"GitHub पर नया संस्करण उपलब्ध है। इसे अपने आप डाउनलोड और इंस्टॉल करने के लिए यहाँ क्लिक करें।" },
+    // T_TrayInstall (printf: version %d.%d.%d)
+    { L"Install update v%d.%d.%d", L"Instalar atualização v%d.%d.%d", L"Instalar actualización v%d.%d.%d",
+      L"Installer la mise à jour v%d.%d.%d", L"Update v%d.%d.%d installieren", L"Установить обновление v%d.%d.%d",
+      L"安装更新 v%d.%d.%d", L"アップデート v%d.%d.%d をインストール", L"تثبيت التحديث v%d.%d.%d",
+      L"अपडेट v%d.%d.%d इंस्टॉल करें" },
+    // T_BalloonDownloading (printf: version %d.%d.%d)
+    { L"Downloading update v%d.%d.%d...", L"Baixando atualização v%d.%d.%d...",
+      L"Descargando actualización v%d.%d.%d...", L"Téléchargement de la mise à jour v%d.%d.%d...",
+      L"Update v%d.%d.%d wird heruntergeladen...", L"Загрузка обновления v%d.%d.%d...",
+      L"正在下载更新 v%d.%d.%d…", L"アップデート v%d.%d.%d をダウンロード中…",
+      L"جارٍ تنزيل التحديث v%d.%d.%d...", L"अपडेट v%d.%d.%d डाउनलोड हो रहा है..." },
+    // T_BalloonInstalling
+    { L"Update downloaded. Installing now - Patchb@y will restart automatically.",
+      L"Atualização baixada. Instalando agora - o Patchb@y vai reiniciar sozinho.",
+      L"Actualización descargada. Instalando ahora - Patchb@y se reiniciará solo.",
+      L"Mise à jour téléchargée. Installation en cours - Patchb@y va redémarrer automatiquement.",
+      L"Update heruntergeladen. Installation läuft - Patchb@y startet automatisch neu.",
+      L"Обновление загружено. Установка - Patchb@y перезапустится автоматически.",
+      L"更新已下载，正在安装 - Patchb@y 将自动重启。",
+      L"アップデートをダウンロードしました。インストール中 - Patchb@y は自動的に再起動します。",
+      L"تم تنزيل التحديث. جارٍ التثبيت الآن - سيعيد Patchb@y التشغيل تلقائياً.",
+      L"अपडेट डाउनलोड हो गया। अब इंस्टॉल हो रहा है - Patchb@y अपने आप रीस्टार्ट होगा।" },
+    // T_BalloonDlFailed
+    { L"Could not download the update (offline?). Try again later via the tray menu.",
+      L"Não foi possível baixar a atualização (sem internet?). Tente de novo depois pelo menu do tray.",
+      L"No se pudo descargar la actualización (¿sin conexión?). Inténtelo de nuevo desde el menú de la bandeja.",
+      L"Impossible de télécharger la mise à jour (hors ligne ?). Réessayez plus tard depuis le menu de la barre d'état.",
+      L"Update konnte nicht geladen werden (offline?). Später über das Tray-Menü erneut versuchen.",
+      L"Не удалось загрузить обновление (нет сети?). Повторите позже через меню трея.",
+      L"无法下载更新（可能已离线）。请稍后从托盘菜单重试。",
+      L"アップデートをダウンロードできませんでした（オフライン？）。トレイメニューから後でお試しください。",
+      L"تعذّر تنزيل التحديث (غير متصل؟). حاول لاحقاً من قائمة شريط النظام.",
+      L"अपडेट डाउनलोड नहीं हो सका (ऑफलाइन?)। बाद में ट्रे मेन्यू से फिर कोशिश करें।" },
     // T_Language
     { L"Language", L"Idioma", L"Idioma", L"Langue",
       L"Sprache", L"Язык", L"语言", L"言語",

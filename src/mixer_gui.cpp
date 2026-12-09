@@ -1361,7 +1361,9 @@ static void ShowUpdateResultMessageBox(HWND hwnd) {
         int choice = MessageBoxW(hwnd, msg, TR(T_UpdTitle),
                                  MB_YESNO | MB_ICONINFORMATION);
         if (choice == IDYES) {
-            ShellExecuteW(hwnd, L"open", UpdateReleasesUrl(), nullptr, nullptr, SW_SHOWNORMAL);
+            // Same one-click self-update as the tray balloon: downloads the
+            // setup and runs it silently; the tray restarts at the end.
+            BeginSelfUpdate(nullptr, r.remote);
         }
     } else if (r.haveRemote) {
         MessageBoxW(hwnd, TR(T_UpdLatest), TR(T_UpdTitle), MB_OK | MB_ICONINFORMATION);
