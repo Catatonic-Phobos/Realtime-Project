@@ -69,7 +69,7 @@ ASIOBool STDMETHODCALLTYPE AsioMixerDriver::init(void* sysHandle) {
 
 void STDMETHODCALLTYPE AsioMixerDriver::getDriverName(char* name) {
     if (name) {
-        std::strncpy(name, "ASIO Mixer 6Ch (WASAPI)", 31);
+        std::strncpy(name, "Patchb@y", 31);
         name[31] = '\0';
     }
 }

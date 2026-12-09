@@ -120,7 +120,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
     g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAYICON;
     g_nid.hIcon = LoadIconW(nullptr, (LPCWSTR)IDI_APPLICATION);
-    wcscpy_s(g_nid.szTip, L"Patchb@y (ASIO Mixer 6Ch)");
+    wcscpy_s(g_nid.szTip, L"Patchb@y");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 
     // Non-blocking GitHub update check (recommendation only, once per session

@@ -9,7 +9,7 @@ Unicode true
 !include "x64.nsh"
 
 !define PRODUCT_NAME      "Patchb@y"
-!define PRODUCT_VERSION   "1.4.1"
+!define PRODUCT_VERSION   "1.4.2"
 !define PRODUCT_PUBLISHER "Realtime Project"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Patchbay"
 
@@ -27,12 +27,12 @@ SetCompressor /SOLID lzma
 InstType "Full (recommended)"
 InstType "Minimal"
 
-VIProductVersion "1.4.1.0"
+VIProductVersion "1.4.2.0"
 VIAddVersionKey /LANG=1033 "ProductName" "Patchb@y"
-VIAddVersionKey /LANG=1033 "FileVersion" "1.4.1.0"
-VIAddVersionKey /LANG=1033 "ProductVersion" "1.4.1.0"
+VIAddVersionKey /LANG=1033 "FileVersion" "1.4.2.0"
+VIAddVersionKey /LANG=1033 "ProductVersion" "1.4.2.0"
 VIAddVersionKey /LANG=1033 "CompanyName" "Realtime Project"
-VIAddVersionKey /LANG=1033 "FileDescription" "Patchb@y Setup - ASIO Mixer 6Ch"
+VIAddVersionKey /LANG=1033 "FileDescription" "Patchb@y Setup - Virtual Audio Patchbay"
 VIAddVersionKey /LANG=1033 "LegalCopyright" "(c) 2026 Realtime Project. VB-Cable by VB-Audio (downloaded at install time)."
 
 !define MUI_ABORTWARNING
@@ -42,7 +42,7 @@ VIAddVersionKey /LANG=1033 "LegalCopyright" "(c) 2026 Realtime Project. VB-Cable
 !define MUI_STARTMENUPAGE_DEFAULTFOLDER "Patchbay"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\PatchbayTray.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Run Patchb@y now (stays active in the background)"
-!define MUI_FINISHPAGE_TEXT "Installation complete.$\r$\n$\r$\nVB-Cable may ask for a Windows restart on first install.$\r$\nIn Reaper, pick the ASIO driver: ASIO Mixer 6Ch (WASAPI)."
+!define MUI_FINISHPAGE_TEXT "Installation complete.$\r$\n$\r$\nVB-Cable may ask for a Windows restart on first install.$\r$\nIn Reaper, pick the ASIO driver: Patchb@y."
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "license.txt"
@@ -126,7 +126,7 @@ Section "Patchb@y (ASIO driver + audio service)" SEC_CORE
     Pop $0
     ${If} $0 != 0
         MessageBox MB_ICONEXCLAMATION|MB_OK \
-            "regsvr32 returned code $0. $\nThe ASIO driver may not have been registered. $\nCheck whether Reaper sees 'ASIO Mixer 6Ch (WASAPI)'."
+            "regsvr32 returned code $0. $\nThe ASIO driver may not have been registered. $\nCheck whether Reaper sees 'Patchb@y'."
     ${EndIf}
 
     DetailPrint "Configuring automatic start with Windows..."
@@ -148,7 +148,7 @@ Section "Patchb@y (ASIO driver + audio service)" SEC_CORE
     ${EndIf}
 
     WriteRegStr HKLM "Software\Patchbay" "InstallDir" $INSTDIR
-    WriteRegStr HKLM "${UNINST_KEY}" "DisplayName" "Patchb@y (ASIO Mixer 6Ch)"
+    WriteRegStr HKLM "${UNINST_KEY}" "DisplayName" "Patchb@y"
     WriteRegStr HKLM "${UNINST_KEY}" "DisplayVersion" "${PRODUCT_VERSION}"
     WriteRegStr HKLM "${UNINST_KEY}" "Publisher" "${PRODUCT_PUBLISHER}"
     WriteRegStr HKLM "${UNINST_KEY}" "DisplayIcon" "$INSTDIR\PatchbayTray.exe"
@@ -229,7 +229,7 @@ SectionEnd
 ; ---------------------------------------------------------------------------
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
     !insertmacro MUI_DESCRIPTION_TEXT ${SEC_VCR} "Microsoft Visual C++ 2015-2022 runtime (x64), bundled. Required for Patchb@y to start."
-    !insertmacro MUI_DESCRIPTION_TEXT ${SEC_CORE} "Patchb@y audio service + virtual ASIO driver (ASIO Mixer 6Ch). Required."
+    !insertmacro MUI_DESCRIPTION_TEXT ${SEC_CORE} "Patchb@y audio service + virtual ASIO driver. Required."
     !insertmacro MUI_DESCRIPTION_TEXT ${SEC_SM} "Start Menu shortcuts."
     !insertmacro MUI_DESCRIPTION_TEXT ${SEC_DT} "Desktop shortcut."
     !insertmacro MUI_DESCRIPTION_TEXT ${SEC_VBC} "Virtual audio cable used for the WINDOWS return. Downloaded from the official VB-Audio site at install time (needs internet)."

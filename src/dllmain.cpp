@@ -72,7 +72,7 @@ STDAPI DllRegisterServer() {
     GetModuleFileNameW(g_hModule, modulePath, MAX_PATH);
 
     const wchar_t* clsidStr = L"{6E7B9C10-4A2D-4F1E-9B8A-1234567890AB}";
-    const wchar_t* driverName = L"ASIO Mixer 6Ch (WASAPI)";
+    const wchar_t* driverName = L"Patchb@y";
 
     // Register COM CLSID
     std::wstring clsidKey = std::wstring(L"CLSID\\") + clsidStr;
@@ -89,7 +89,7 @@ STDAPI DllRegisterServer() {
         RegCloseKey(hKey);
     }
 
-    // Register in HKLM\SOFTWARE\ASIO\ASIO Mixer 6Ch (WASAPI)
+    // Register in HKLM\SOFTWARE\ASIO\Patchb@y
     std::wstring asioKey = std::wstring(L"SOFTWARE\\ASIO\\") + driverName;
     if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, asioKey.c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &hKey, nullptr) == ERROR_SUCCESS) {
         RegSetValueExW(hKey, L"CLSID", 0, REG_SZ, reinterpret_cast<const BYTE*>(clsidStr), (DWORD)((wcslen(clsidStr) + 1) * sizeof(wchar_t)));
@@ -97,11 +97,15 @@ STDAPI DllRegisterServer() {
         RegCloseKey(hKey);
     }
 
+    // Migration: drop the pre-1.4.2 driver name so hosts list only Patchb@y
+    RegDeleteTreeW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\ASIO\\ASIO Mixer 6Ch (WASAPI)");
+
     return S_OK;
 }
 
 STDAPI DllUnregisterServer() {
     RegDeleteTreeW(HKEY_CLASSES_ROOT, L"CLSID\\{6E7B9C10-4A2D-4F1E-9B8A-1234567890AB}");
+    RegDeleteTreeW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\ASIO\\Patchb@y");
     RegDeleteTreeW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\ASIO\\ASIO Mixer 6Ch (WASAPI)");
     return S_OK;
 }

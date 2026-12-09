@@ -23,11 +23,11 @@ Pre-configured
 - Default patch at %APPDATA%\Patchbay\default.patchbay (MON enabled on strips,
   monitoring on, DAW muted until you pick your devices).
 - Automatic start with Windows (per-user Run key).
-- ASIO driver registered: "ASIO Mixer 6Ch (WASAPI)".
+- ASIO driver registered: "Patchb@y".
 
 How to use it in Reaper
 -----------------------
-1. Options > Preferences > Audio > Device > ASIO > "ASIO Mixer 6Ch (WASAPI)".
+1. Options > Preferences > Audio > Device > ASIO > "Patchb@y".
 2. On your tracks, pick mono inputs: In 1 L / In 1 R / In 2 L / In 2 R ...
 3. For play-along (lowest latency), keep the Patchbay panel buffer at
    128 samples and the IN tracks at 48 samples (the engine already tries).
@@ -43,6 +43,6 @@ Installed from the official VB-Audio package (not bundled). It creates the
 
 Uninstall
 ---------
-Control Panel > Programs > "Patchb@y (ASIO Mixer 6Ch)" or Uninstall.exe in the
+Control Panel > Programs > "Patchb@y" or Uninstall.exe in the
 installation folder. The uninstaller stops the service, unregisters the ASIO
 driver and removes the auto-start entry.
