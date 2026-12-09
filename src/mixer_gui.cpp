@@ -276,6 +276,36 @@ static int DevicePairCount(bool isInput, int devIdx) {
     return std::max(1, devs[devIdx].channels / 2);
 }
 
+// Lowest stereo pair of `devIdx` not used by any other strip of this
+// direction, so picking a multi-pair endpoint on a second strip lands on
+// CH3-4 instead of mirroring CH1-2. Returns 0 for single-pair endpoints or
+// when every pair is already taken (the explicit user choice then mirrors).
+static int LowestFreePairOfDevice(bool isInput, int devIdx, int skipStrip) {
+    if (!g_engine || devIdx < 0) return 0;
+    const int pairs = DevicePairCount(isInput, devIdx);
+    if (pairs <= 1) return 0;
+    for (int p = 0; p < pairs; ++p) {
+        bool used = false;
+        if (isInput) {
+            const int n = g_engine->NumInputs();
+            for (int i = 0; i < n - 1; ++i) {   // Return never takes a capture endpoint
+                if (i == skipStrip) continue;
+                const auto& c = g_engine->GetInputChannel(i);
+                if (c.inputDeviceIndex == devIdx && c.channelOffset == p) { used = true; break; }
+            }
+        } else {
+            const int n = g_engine->NumOutputs();
+            for (int o = 0; o < n; ++o) {
+                if (o == skipStrip) continue;
+                const auto& c = g_engine->GetOutputChannel(o);
+                if (c.outputDeviceIndex == devIdx && c.channelOffset == p) { used = true; break; }
+            }
+        }
+        if (!used) return p;
+    }
+    return 0;
+}
+
 // Centered text with pixel-accurate ellipsis instead of character-count cuts.
 static void DrawStringFit(Graphics& g, const std::wstring& text, const Font& font,
                           const RECT& r, const Brush& brush, int insetX) {
@@ -1142,13 +1172,26 @@ static void ShowDeviceMenu(HWND hwnd, bool isInput, int channelIdx, POINT screen
     g_menuItems.clear();
 
     if (cmd == 1) {
-        if (isInput) g_engine->GetInputChannel(channelIdx).inputDeviceIndex = -1;
-        else g_engine->GetOutputChannel(channelIdx).outputDeviceIndex = -1;
+        if (isInput) { g_engine->GetInputChannel(channelIdx).inputDeviceIndex = -1;
+                       g_engine->GetInputChannel(channelIdx).channelOffset = 0; }
+        else { g_engine->GetOutputChannel(channelIdx).outputDeviceIndex = -1;
+               g_engine->GetOutputChannel(channelIdx).channelOffset = 0; }
         InvalidateRect(hwnd, nullptr, FALSE);
     } else if (cmd >= 100) {
         int devIdx = cmd - 100;
-        if (isInput) g_engine->GetInputChannel(channelIdx).inputDeviceIndex = devIdx;
-        else g_engine->GetOutputChannel(channelIdx).outputDeviceIndex = devIdx;
+        // A multi-pair endpoint auto-assigns its lowest free stereo pair so
+        // two strips on the same 18i8 land on CH1-2 and CH3-4. The Return
+        // strip stays on pair 0 (matches its pair selector being hidden).
+        if (isInput) {
+            auto& ch = g_engine->GetInputChannel(channelIdx);
+            ch.inputDeviceIndex = devIdx;
+            ch.channelOffset = (channelIdx == RETURN_STRIP()) ? 0
+                               : LowestFreePairOfDevice(true, devIdx, channelIdx);
+        } else {
+            auto& ch = g_engine->GetOutputChannel(channelIdx);
+            ch.outputDeviceIndex = devIdx;
+            ch.channelOffset = LowestFreePairOfDevice(false, devIdx, channelIdx);
+        }
         InvalidateRect(hwnd, nullptr, FALSE);
     }
 }
