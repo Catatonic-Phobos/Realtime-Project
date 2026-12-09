@@ -122,12 +122,24 @@ struct UpdateUiResult {
 static UpdateUiResult g_updateUiResult;
 constexpr UINT WM_APP_UPDATE_RESULT = WM_APP + 5;
 
-static constexpr int kMasterStrip = WasapiEngine::NUM_INPUTS + WasapiEngine::NUM_OUTPUTS;
-static constexpr int kTotalStrips = kMasterStrip + 1;
+// Active strip counts (runtime-configurable; default 6 IN + Return / 4 OUT).
+// The engine may be null before the first window is created: fall back to
+// the defaults so layout helpers stay total.
+static int IN_COUNT()  { return g_engine ? g_engine->NumInputs()  : WasapiEngine::DEFAULT_INPUTS; }
+static int OUT_COUNT() { return g_engine ? g_engine->NumOutputs() : WasapiEngine::DEFAULT_OUTPUTS; }
+static int RETURN_STRIP() { return IN_COUNT() - 1; }
+static int MASTER_STRIP() { return IN_COUNT() + OUT_COUNT(); }
+static int TOTAL_STRIPS() { return MASTER_STRIP() + 1; }
+
+// +/− strip buttons live on the group boxes; rects are refreshed every frame.
+static RECT g_addInBtn = {}, g_remInBtn = {}, g_addOutBtn = {}, g_remOutBtn = {};
+// 0 none, 1 in+, 2 in-, 3 out+, 4 out-
+static int g_hoverAddBtn = 0;
 
 struct StripLayout {
     RECT panel;
     RECT deviceBtn;
+    RECT pairBtn;    // channel-pair selector (hidden when the endpoint is stereo)
     POINT jackCenter;
     RECT faderTrackL;
     RECT faderTrackR;
@@ -136,6 +148,8 @@ struct StripLayout {
     RECT monitorBtn; // tri-state monitor button (input strips only)
     RECT monoToggle; // static MONO/STEREO channel fold (input strips only)
 };
+
+constexpr int kMaxGuiStrips = WasapiEngine::MAX_INPUTS + WasapiEngine::MAX_OUTPUTS + 1;
 
 // Header metrics: the header owns its height; Save/Load live in the File
 // menu now, so the header only scales title, menu bar and hint.
@@ -147,7 +161,7 @@ struct HeaderMetrics {
 // 1.0 at ~1500px wide windows; clamped so text and controls never become
 // unreadable in small windows or bloated in full screen.
 static float ElementScale(int width) {
-    float rawStripW = (width - 40 - 60) / (float)kTotalStrips;
+    float rawStripW = (width - 40 - 60) / (float)TOTAL_STRIPS();
     return std::clamp(rawStripW / 112.0f, 0.78f, 1.35f);
 }
 
@@ -158,11 +172,13 @@ static HeaderMetrics ComputeHeader(const RECT& rc) {
     return hm;
 }
 
-static void ComputeLayout(const RECT& rc, const HeaderMetrics& hm, StripLayout outStrips[kTotalStrips]) {
+static void ComputeLayout(const RECT& rc, const HeaderMetrics& hm, StripLayout outStrips[kMaxGuiStrips]) {
     int width = rc.right - rc.left;
     int height = rc.bottom - rc.top;
     float s = hm.scale;
-    int totalStrips = kTotalStrips; // 7 IN + 4 OUT + 1 MASTER = 12
+    const int numIn = IN_COUNT();
+    const int numOut = OUT_COUNT();
+    const int totalStrips = numIn + numOut + 1;
     int gapBetweenGroups = (int)(30 * s);
     int marginX = (int)(20 * s);
     int stripW = (width - 2 * marginX - 2 * gapBetweenGroups) / totalStrips;
@@ -170,8 +186,8 @@ static void ComputeLayout(const RECT& rc, const HeaderMetrics& hm, StripLayout o
     int stripH = height - stripTop - (int)(14 * s);
 
     for (int i = 0; i < totalStrips; ++i) {
-        int extraX = ((i >= WasapiEngine::NUM_INPUTS) ? gapBetweenGroups : 0)
-                   + ((i == kMasterStrip) ? gapBetweenGroups : 0);
+        int extraX = ((i >= numIn) ? gapBetweenGroups : 0)
+                   + ((i == numIn + numOut) ? gapBetweenGroups : 0);
         int x = marginX + i * stripW + extraX;
         int w = stripW - (int)(8 * s);
 
@@ -179,6 +195,9 @@ static void ComputeLayout(const RECT& rc, const HeaderMetrics& hm, StripLayout o
         st.panel = { x, stripTop, x + w, stripTop + stripH };
         int pad = (int)(8 * s);
         st.deviceBtn = { x + pad, stripTop + (int)(30 * s), x + w - pad, stripTop + (int)(60 * s) };
+        // Channel-pair selector sits between the device button and the jack
+        st.pairBtn = { st.deviceBtn.left, st.deviceBtn.bottom + (int)(2 * s),
+                       st.deviceBtn.right, st.deviceBtn.bottom + (int)(15 * s) };
         st.jackCenter = { x + w / 2, st.deviceBtn.bottom + (int)(28 * s) };
         int leftX = x + w / 3;
         int rightX = x + (2 * w) / 3;
@@ -193,6 +212,19 @@ static void ComputeLayout(const RECT& rc, const HeaderMetrics& hm, StripLayout o
         st.muteBtnL = { leftX - btnW, st.monitorBtn.top, leftX + btnW, st.monitorBtn.bottom };
         st.muteBtnR = { rightX - btnW, st.monitorBtn.top, rightX + btnW, st.monitorBtn.bottom };
     }
+}
+
+// Bounding box of a strip group (used for the group panel and the +/− buttons)
+static RECT GroupBoxRect(const StripLayout* strips, int first, int count, float s) {
+    RECT box = strips[first].panel;
+    for (int i = 1; i < count; ++i) {
+        box.left = std::min(box.left, strips[first + i].panel.left);
+        box.right = std::max(box.right, strips[first + i].panel.right);
+    }
+    box.top = strips[first].panel.top;
+    box.bottom = strips[first].panel.bottom;
+    InflateRect(&box, (int)(10 * s), (int)(8 * s));
+    return box;
 }
 
 // Fonts are costly to build at 30 FPS; keep one set alive and rebuild only
@@ -219,20 +251,29 @@ static GuiFonts g_fonts;
 
 // Full (untruncated) device name for a strip; empty when there is nothing to show.
 static std::wstring DeviceFullName(int stripIdx) {
-    if (!g_engine || stripIdx == kMasterStrip) return L"";
-    bool isInput = (stripIdx < WasapiEngine::NUM_INPUTS);
-    int idx = isInput ? stripIdx : stripIdx - WasapiEngine::NUM_INPUTS;
+    if (!g_engine || stripIdx == MASTER_STRIP()) return L"";
+    const int numIn = IN_COUNT();
+    bool isInput = (stripIdx < numIn);
+    int idx = isInput ? stripIdx : stripIdx - numIn;
     if (isInput) {
         int devIdx = g_engine->GetInputChannel(idx).inputDeviceIndex;
-        const auto& devs = (idx == WasapiEngine::RETURN_INDEX)
+        const auto& devs = (idx == RETURN_STRIP())
             ? g_engine->GetOutputDevices() : g_engine->GetInputDevices();
         if (devIdx >= 0 && devIdx < (int)devs.size()) return devs[devIdx].name;
-        return (idx == WasapiEngine::RETURN_INDEX) ? TR(T_ChooseReturn) : TR(T_ChooseIn);
+        return (idx == RETURN_STRIP()) ? TR(T_ChooseReturn) : TR(T_ChooseIn);
     }
     int devIdx = g_engine->GetOutputChannel(idx).outputDeviceIndex;
     const auto& devs = g_engine->GetOutputDevices();
     if (devIdx >= 0 && devIdx < (int)devs.size()) return devs[devIdx].name;
     return TR(T_ChooseOut);
+}
+
+// Channel pairs an endpoint offers (mix-format probe; >= 1)
+static int DevicePairCount(bool isInput, int devIdx) {
+    if (!g_engine || devIdx < 0) return 1;
+    const auto& devs = isInput ? g_engine->GetInputDevices() : g_engine->GetOutputDevices();
+    if (devIdx >= (int)devs.size()) return 1;
+    return std::max(1, devs[devIdx].channels / 2);
 }
 
 // Centered text with pixel-accurate ellipsis instead of character-count cuts.
@@ -466,7 +507,7 @@ struct StripLayerCache {
     UINT64 sig = 0;
     int w = 0, h = 0;
 };
-static StripLayerCache g_stripLayers[kTotalStrips];
+static StripLayerCache g_stripLayers[kMaxGuiStrips];
 
 static void DrawMixer(HDC hdc, const RECT& rc) {
     Graphics g(hdc);
@@ -564,11 +605,20 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
         }
     }
 
-    // Hint doubles as a tooltip: hovering a device button shows its full name
+    // Hint doubles as a tooltip: hovering a device button shows its full name,
+    // hovering the strip +/− buttons explains what they do.
     std::wstring hintText = TR(T_HintFader0db);
     if (g_hoverDeviceStrip >= 0 && g_engine) {
         std::wstring devName = DeviceFullName(g_hoverDeviceStrip);
         if (!devName.empty()) hintText = devName;
+    }
+    switch (g_hoverAddBtn) {
+        case 1: hintText = TR(T_AddStrip); break;
+        case 2: hintText = TR(T_RemoveStrip); break;
+        case 3: hintText = TR(T_AddOutStrip); break;
+        case 4: hintText = TR(T_RemoveOutStrip); break;
+        case 5: hintText = TR(T_AddAllStrips); break;
+        case 6: hintText = TR(T_AddAllOutStrips); break;
     }
     {
         REAL hintW = (REAL)(int)(300 * hm.scale);
@@ -580,19 +630,17 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
         g.DrawString(hintText.c_str(), (INT)hintText.size(), &smallFont, hintBox, &sfHint, &textDim);
     }
 
-    StripLayout strips[kTotalStrips];
+    const int numIn = IN_COUNT();
+    const int numOut = OUT_COUNT();
+    const int totalStrips = TOTAL_STRIPS();
+
+    StripLayout strips[kMaxGuiStrips];
     ComputeLayout(rc, hm, strips);
 
-    // Group containers (<div>-style panels): [IN 1-6 + RETURN] and [OUT 1-4 + MASTER]
+    // Group containers (<div>-style panels): [IN..RETURN] and [OUT..MASTER],
+    // plus the +/− strip buttons on their top edges.
     auto drawGroupBox = [&](int first, int count) {
-        RECT box = strips[first].panel;
-        for (int i = 1; i < count; ++i) {
-            box.left = std::min(box.left, strips[first + i].panel.left);
-            box.right = std::max(box.right, strips[first + i].panel.right);
-        }
-        box.top = strips[first].panel.top;
-        box.bottom = strips[first].panel.bottom;
-        InflateRect(&box, (int)(10 * hm.scale), (int)(8 * hm.scale));
+        RECT box = GroupBoxRect(strips, first, count, hm.scale);
 
         const int r = std::max(6, (int)(10 * hm.scale));
         GraphicsPath path;
@@ -607,25 +655,62 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
         g.FillPath(&groupBrush, &path);
         g.DrawPath(&groupPen, &path);
     };
-    drawGroupBox(0, WasapiEngine::NUM_INPUTS);
-    drawGroupBox(WasapiEngine::NUM_INPUTS, WasapiEngine::NUM_OUTPUTS + 1);
+    drawGroupBox(0, numIn);
+    drawGroupBox(numIn, numOut + 1);
 
-    Color cableColors[WasapiEngine::NUM_INPUTS] = {
-        Color(255, 235, 87, 87),
-        pal.cableIn2,
-        Color(255, 242, 201, 76),
-        Color(255, 39, 174, 96),
-        Color(255, 47, 128, 237),
-        pal.cableIn6,
-        pal.cableReturn // Audio Return (CABLE)
+    // +/− strip buttons: [+][-] on the top-right corner of each group box.
+    // Left click = one strip, right click on "+" = all remaining pairs.
+    auto drawStripBtn = [&](const RECT& r, const wchar_t* label) {
+        SolidBrush bg(Color(255, 44, 49, 60));
+        Pen border(Color(255, 78, 86, 100), 1.0f);
+        drawRoundRect(g, r, std::max(3, (int)(4 * hm.scale)), &bg, &border);
+        RectF box((REAL)r.left, (REAL)r.top, (REAL)(r.right - r.left), (REAL)(r.bottom - r.top));
+        StringFormat sf;
+        sf.SetAlignment(StringAlignmentCenter);
+        sf.SetLineAlignment(StringAlignmentCenter);
+        g.DrawString(label, -1, &btnFont, box, &sf, &textWhite);
     };
+    {
+        RECT inBox = GroupBoxRect(strips, 0, numIn, hm.scale);
+        RECT outBox = GroupBoxRect(strips, numIn, numOut + 1, hm.scale);
+        int bw = std::max(18, (int)(20 * hm.scale));
+        int bh = std::max(14, (int)(16 * hm.scale));
+        g_remInBtn = { inBox.right - bw - (int)(4 * hm.scale), inBox.top - bh / 2,
+                       inBox.right - (int)(4 * hm.scale), inBox.top + bh / 2 };
+        g_addInBtn = g_remInBtn;
+        OffsetRect(&g_addInBtn, -(bw + (int)(4 * hm.scale)), 0);
+        g_remOutBtn = { outBox.right - bw - (int)(4 * hm.scale), outBox.top - bh / 2,
+                        outBox.right - (int)(4 * hm.scale), outBox.top + bh / 2 };
+        g_addOutBtn = g_remOutBtn;
+        OffsetRect(&g_addOutBtn, -(bw + (int)(4 * hm.scale)), 0);
+        drawStripBtn(g_addInBtn, L"+");
+        drawStripBtn(g_remInBtn, L"-");
+        drawStripBtn(g_addOutBtn, L"+");
+        drawStripBtn(g_remOutBtn, L"-");
+    }
 
-    for (int i = 0; i < kTotalStrips; ++i) {
-        bool isInput = (i < WasapiEngine::NUM_INPUTS);
-        bool isReturn = (i == 6);
-        bool isMasterOut = (i == kMasterStrip);
+    Color cableColors[WasapiEngine::MAX_INPUTS];
+    {
+        const Color base[6] = {
+            Color(255, 235, 87, 87),
+            pal.cableIn2,
+            Color(255, 242, 201, 76),
+            Color(255, 39, 174, 96),
+            Color(255, 47, 128, 237),
+            pal.cableIn6
+        };
+        for (int i = 0; i < numIn; ++i) {
+            if (i == numIn - 1) cableColors[i] = pal.cableReturn; // Audio Return (CABLE)
+            else cableColors[i] = base[i % 6];                    // added strips cycle the palette
+        }
+    }
+
+    for (int i = 0; i < totalStrips; ++i) {
+        bool isInput = (i < numIn);
+        bool isReturn = (i == numIn - 1);
+        bool isMasterOut = (i == MASTER_STRIP());
         bool isPurple = (isReturn || isMasterOut);
-        int idx = isInput ? i : (i - WasapiEngine::NUM_INPUTS);
+        int idx = isInput ? i : (i - numIn);
         const StripLayout& st = strips[i];
         float s = hm.scale;
         int w = st.panel.right - st.panel.left;
@@ -640,7 +725,7 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
             if (isMasterOut) {
                 gainL = gainR = g_engine->GetMasterGain();
                 mutedL = mutedR = g_engine->IsMasterMuted();
-                for (int o = 0; o < WasapiEngine::NUM_OUTPUTS; ++o) {
+                for (int o = 0; o < numOut; ++o) {
                     peakL = std::max(peakL, g_engine->GetOutputChannel(o).peakL);
                     peakR = std::max(peakR, g_engine->GetOutputChannel(o).peakR);
                 }
@@ -667,6 +752,22 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
         const bool mono = (isInput && g_engine) && g_engine->GetInputChannel(idx).monoFold;
         const int monVal = (isInput && g_engine) ? (int)g_engine->GetInputChannel(idx).monitor : 0;
         const bool selectedJack = (isInput && g_selectedInputForPatch == idx);
+        // Channel-pair selector state (feeds the static layer signature)
+        int pairCount = 1;
+        int curOffset = 0;
+        if (!isMasterOut && g_engine) {
+            if (isInput) {
+                const auto& ch = g_engine->GetInputChannel(idx);
+                curOffset = ch.channelOffset;
+                int devIdx = ch.inputDeviceIndex;
+                const auto& devs = isReturn ? g_engine->GetOutputDevices() : g_engine->GetInputDevices();
+                pairCount = (devIdx >= 0 && devIdx < (int)devs.size()) ? std::max(1, devs[devIdx].channels / 2) : 1;
+            } else {
+                const auto& ch = g_engine->GetOutputChannel(idx);
+                curOffset = ch.channelOffset;
+                pairCount = DevicePairCount(false, ch.outputDeviceIndex);
+            }
+        }
 
         // Static chrome layer: re-rendered only when anything it depends on
         // changes; otherwise just blitted.
@@ -682,6 +783,8 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
             mix(selectedJack ? 1u : 0u);
             mix(mono ? 1u : 0u);
             mix((UINT64)monVal);
+            mix((UINT64)pairCount);
+            mix((UINT64)curOffset);
             mix(mutedL ? 1u : 0u);
             mix(mutedR ? 1u : 0u);
             for (wchar_t c : title) mix(c);
@@ -720,6 +823,17 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
                 Pen masterPen(pal.masterBadgeBorder, 1.0f);
                 drawRoundRect(sg, st.deviceBtn, std::max(3, (int)(6 * s)), &masterBadge, &masterPen);
                 DrawStringFit(sg, L"MASTER", btnFont, st.deviceBtn, textWhite, (int)(6 * s));
+            }
+
+            // Channel-pair selector: only for endpoints with more than one
+            // stereo pair (e.g. an 8-channel capture stream). Click cycles 1-2 / 3-4 / ...
+            if (!isMasterOut && pairCount > 1) {
+                wchar_t ptxt[16];
+                swprintf_s(ptxt, L"%d-%d", curOffset * 2 + 1, curOffset * 2 + 2);
+                SolidBrush pairBg(Color(255, 24, 27, 32));
+                Pen pairPen(Color(255, 120, 126, 140), 1.0f);
+                drawRoundRect(sg, st.pairBtn, std::max(2, (int)(4 * s)), &pairBg, &pairPen);
+                DrawStringFit(sg, ptxt, smallFont, st.pairBtn, textWhite, (int)(3 * s));
             }
 
             // Jack socket
@@ -880,13 +994,13 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
         }
     }
 
-    // Draw patch cables from IN 1..6 to OUT 1..3 (multi-output)
+    // Draw patch cables from IN strips to OUT strips (multi-output)
     if (g_engine) {
-        for (int inCh = 0; inCh < WasapiEngine::NUM_INPUTS; ++inCh) {
-            for (int outCh = 0; outCh < WasapiEngine::NUM_OUTPUTS; ++outCh) {
+        for (int inCh = 0; inCh < numIn; ++inCh) {
+            for (int outCh = 0; outCh < numOut; ++outCh) {
                 if (g_engine->GetInputChannel(inCh).routedTo[outCh]) {
                     POINT pStart = strips[inCh].jackCenter;
-                    POINT pEnd = strips[WasapiEngine::NUM_INPUTS + outCh].jackCenter;
+                    POINT pEnd = strips[numIn + outCh].jackCenter;
 
                     Pen cablePen(cableColors[inCh], 3.5f);
                     cablePen.SetStartCap(LineCapRound);
@@ -997,14 +1111,20 @@ static void ShowDeviceMenu(HWND hwnd, bool isInput, int channelIdx, POINT screen
     g_engine->RefreshDevices();
 
     // The Return strip captures the loopback of an OUTPUT device
-    const bool menuShowsOutputs = !isInput || (channelIdx == WasapiEngine::RETURN_INDEX);
+    const bool menuShowsOutputs = !isInput || (channelIdx == RETURN_STRIP());
     HMENU hMenu = CreatePopupMenu();
     const auto& devices = menuShowsOutputs ? g_engine->GetOutputDevices() : g_engine->GetInputDevices();
 
-    // Items are owner-drawn; fill g_menuItems BEFORE building the menu
+    // Items are owner-drawn; fill g_menuItems BEFORE building the menu.
+    // Endpoints with more than one stereo pair show their channel count.
     g_menuItems.clear();
     g_menuItems.push_back({ TR(T_None) });
-    for (size_t i = 0; i < devices.size(); ++i) g_menuItems.push_back({ devices[i].name });
+    for (size_t i = 0; i < devices.size(); ++i) {
+        std::wstring label = devices[i].name;
+        int pairs = std::max(1, devices[i].channels / 2);
+        if (pairs > 1) label += L"  [" + std::to_wstring(pairs) + L" ch]";
+        g_menuItems.push_back({ label });
+    }
 
     int curDev = isInput ? g_engine->GetInputChannel(channelIdx).inputDeviceIndex
                          : g_engine->GetOutputChannel(channelIdx).outputDeviceIndex;
@@ -1037,6 +1157,81 @@ static bool PtInCircle(POINT pt, POINT center, int radius) {
     int dx = pt.x - center.x;
     int dy = pt.y - center.y;
     return (dx * dx + dy * dy) <= (radius * radius);
+}
+
+// ---- Strip management (multi-channel interface support) ----
+
+// Find the first (deviceIndex, pair) combination not used by any strip of
+// this direction, so "+ " auto-assigns the next free endpoint pair.
+static bool FindFreeEndpointPair(bool isInput, int* outDevIdx, int* outOffset) {
+    if (!g_engine) return false;
+    const auto& devs = isInput ? g_engine->GetInputDevices() : g_engine->GetOutputDevices();
+    for (size_t d = 0; d < devs.size(); ++d) {
+        int pairs = std::max(1, devs[d].channels / 2);
+        for (int p = 0; p < pairs; ++p) {
+            bool used = false;
+            if (isInput) {
+                const int n = g_engine->NumInputs();
+                for (int i = 0; i < n - 1; ++i) {   // Return never takes a capture endpoint
+                    const auto& c = g_engine->GetInputChannel(i);
+                    if (c.inputDeviceIndex == (int)d && c.channelOffset == p) { used = true; break; }
+                }
+            } else {
+                const int n = g_engine->NumOutputs();
+                for (int o = 0; o < n; ++o) {
+                    const auto& c = g_engine->GetOutputChannel(o);
+                    if (c.outputDeviceIndex == (int)d && c.channelOffset == p) { used = true; break; }
+                }
+            }
+            if (!used) { *outDevIdx = (int)d; *outOffset = p; return true; }
+        }
+    }
+    return false;
+}
+
+static void AddStripWithAutoDevice(bool isInput) {
+    if (!g_engine) return;
+    int devIdx = -1, offset = 0;
+    FindFreeEndpointPair(isInput, &devIdx, &offset);
+    if (isInput) {
+        int idx = g_engine->AddInputStrip();
+        if (idx >= 0 && devIdx >= 0) {
+            auto& ch = g_engine->GetInputChannel(idx);
+            ch.inputDeviceIndex = devIdx;
+            ch.channelOffset = offset;
+        }
+    } else {
+        int idx = g_engine->AddOutputStrip();
+        if (idx >= 0 && devIdx >= 0) {
+            auto& ch = g_engine->GetOutputChannel(idx);
+            ch.outputDeviceIndex = devIdx;
+            ch.channelOffset = offset;
+        }
+    }
+}
+
+static void RemoveLastStrip(bool isInput) {
+    if (!g_engine) return;
+    if (isInput) g_engine->RemoveInputStrip(g_engine->NumInputs() - 2);
+    else g_engine->RemoveOutputStrip(g_engine->NumOutputs() - 1);
+}
+
+// Right-click on "+": one strip per remaining endpoint pair of every device
+static void AddAllStrips(bool isInput) {
+    if (!g_engine) return;
+    for (;;) {
+        int devIdx = -1, offset = 0;
+        if (!FindFreeEndpointPair(isInput, &devIdx, &offset)) break;
+        int idx = isInput ? g_engine->AddInputStrip() : g_engine->AddOutputStrip();
+        if (idx < 0) break; // cap reached
+        if (isInput) {
+            g_engine->GetInputChannel(idx).inputDeviceIndex = devIdx;
+            g_engine->GetInputChannel(idx).channelOffset = offset;
+        } else {
+            g_engine->GetOutputChannel(idx).outputDeviceIndex = devIdx;
+            g_engine->GetOutputChannel(idx).channelOffset = offset;
+        }
+    }
 }
 
 // ---- Settings actions ----
@@ -1257,21 +1452,122 @@ static bool LoadRoutesFromFile(WasapiEngine* engine, const wchar_t* filePath) {
         for (size_t i = 0; i < list.size(); ++i) if (list[i].id == id) return (int)i;
         return -1;
     };
+
+    // v2 files start with a "PATCHBAY 2" header and a STRIPS line; anything
+    // else is a v1 file (6 IN + Return / 4 OUT, no channel offsets).
+    std::wstring firstLine;
+    std::getline(in, firstLine);
+    std::wistringstream headIss(firstLine);
+    std::wstring headTag;
+    int fileVer = 1;
+    headIss >> headTag >> fileVer;
+    const bool isV2 = (headTag == L"PATCHBAY" && fileVer >= 2);
+
+    if (isV2) {
+        // STRIPS line decides the active strip counts
+        std::wstring line;
+        if (!std::getline(in, line)) return false;
+        std::wistringstream ss(line);
+        std::wstring tag;
+        int wantIn = 0, wantOut = 0;
+        ss >> tag >> wantIn >> wantOut;
+        if (tag != L"STRIPS" || wantIn < 2 || wantIn > WasapiEngine::MAX_INPUTS ||
+            wantOut < 1 || wantOut > WasapiEngine::MAX_OUTPUTS) {
+            dbglog::Writef("LoadRoutesFromFile: bad STRIPS line");
+            return false;
+        }
+        while (engine->NumInputs() < wantIn) if (engine->AddInputStrip() < 0) break;
+        while (engine->NumInputs() > wantIn) engine->RemoveInputStrip(engine->NumInputs() - 2);
+        while (engine->NumOutputs() < wantOut) if (engine->AddOutputStrip() < 0) break;
+        while (engine->NumOutputs() > wantOut) engine->RemoveOutputStrip(engine->NumOutputs() - 1);
+
+        const int nOut = engine->NumOutputs();
+        while (std::getline(in, line)) {
+            std::wistringstream iss(line);
+            std::wstring type;
+            int idx = 0;
+            iss >> type >> idx;
+            if (type == L"IN" && idx >= 0 && idx < engine->NumInputs()) {
+                auto& ch = engine->GetInputChannel(idx);
+                int routes[WasapiEngine::MAX_OUTPUTS] = {0};
+                int mL = 0, mR = 0;
+                iss >> ch.inputDeviceIndex;
+                for (int r = 0; r < nOut; ++r) iss >> routes[r];
+                iss >> ch.gainL >> ch.gainR >> mL >> mR;
+                for (int r = 0; r < nOut; ++r) ch.routedTo[r] = (routes[r] != 0);
+                ch.mutedL = (mL != 0); ch.mutedR = (mR != 0);
+                std::wstring tag2, devId;
+                if (iss >> tag2 && tag2 == L"MON") {
+                    int mon = 2;
+                    iss >> mon;
+                    ch.monitor = (MonitorState)std::clamp(mon, 0, 2);
+                    std::wstring t2;
+                    if (iss >> t2 && t2 == L"FOLD") {
+                        int fold = 0;
+                        iss >> fold;
+                        ch.monoFold = (fold != 0);
+                        if (iss >> t2 && t2 == L"OFF") {
+                            iss >> ch.channelOffset;   // v2: stereo pair inside the endpoint
+                        } else {
+                            devId = t2;
+                        }
+                    } else {
+                        devId = t2;
+                    }
+                }
+                ch.mutedL = ch.mutedR = (ch.monitor == MonitorState::Off);
+                if (iss >> devId && !devId.empty()) {
+                    const auto& list = (idx == engine->ReturnIndex()) ? outputs : inputs;
+                    int byId = findIdxById(list, devId);
+                    if (byId >= 0) ch.inputDeviceIndex = byId;
+                }
+            } else if (type == L"OUT" && idx >= 0 && idx < engine->NumOutputs()) {
+                auto& ch = engine->GetOutputChannel(idx);
+                int mL = 0, mR = 0;
+                iss >> ch.outputDeviceIndex >> ch.gainL >> ch.gainR >> mL >> mR;
+                ch.mutedL = (mL != 0); ch.mutedR = (mR != 0);
+                std::wstring tag2, devId;
+                if (iss >> tag2 && tag2 == L"OFF") {
+                    iss >> ch.channelOffset;
+                } else {
+                    devId = tag2;
+                }
+                if (iss >> devId && !devId.empty()) {
+                    int byId = findIdxById(outputs, devId);
+                    if (byId >= 0) ch.outputDeviceIndex = byId;
+                }
+            } else if (type == L"MASTER") {
+                float mg = 0.8f; int mm = 0;
+                iss >> mg >> mm;
+                engine->SetMasterGain(mg);
+                engine->SetMasterMuted(mm != 0);
+            }
+        }
+        return true;
+    }
+
+    // ---- v1 (and older) files ----
+    // Normalize counts back to the v1 layout so indices line up.
+    while (engine->NumInputs() < WasapiEngine::DEFAULT_INPUTS) if (engine->AddInputStrip() < 0) break;
+    while (engine->NumInputs() > WasapiEngine::DEFAULT_INPUTS) engine->RemoveInputStrip(engine->NumInputs() - 2);
+    while (engine->NumOutputs() < WasapiEngine::DEFAULT_OUTPUTS) if (engine->AddOutputStrip() < 0) break;
+    while (engine->NumOutputs() > WasapiEngine::DEFAULT_OUTPUTS) engine->RemoveOutputStrip(engine->NumOutputs() - 1);
+
     std::wstring line;
     while (std::getline(in, line)) {
         std::wistringstream iss(line);
         std::wstring type;
         int idx = 0;
         iss >> type >> idx;
-        if (type == L"IN" && idx >= 0 && idx < WasapiEngine::NUM_INPUTS) {
+        if (type == L"IN" && idx >= 0 && idx < engine->NumInputs()) {
             auto& ch = engine->GetInputChannel(idx);
-            int routes[WasapiEngine::NUM_OUTPUTS] = {0};
+            int routes[WasapiEngine::DEFAULT_OUTPUTS] = {0};
             int mL = 0, mR = 0;
             iss >> ch.inputDeviceIndex;
-            for (int r = 0; r < WasapiEngine::NUM_OUTPUTS; ++r) iss >> routes[r];
+            for (int r = 0; r < WasapiEngine::DEFAULT_OUTPUTS; ++r) iss >> routes[r];
             iss.clear(); // Tolerate old files that saved fewer route slots
             iss >> ch.gainL >> ch.gainR >> mL >> mR;
-            for (int r = 0; r < WasapiEngine::NUM_OUTPUTS; ++r) ch.routedTo[r] = (routes[r] != 0);
+            for (int r = 0; r < WasapiEngine::DEFAULT_OUTPUTS; ++r) ch.routedTo[r] = (routes[r] != 0);
             ch.mutedL = (mL != 0); ch.mutedR = (mR != 0);
             // Optional MON tag (tri-state monitor); old files fall back to mute-derived state
             std::wstring tag;
@@ -1295,7 +1591,7 @@ static bool LoadRoutesFromFile(WasapiEngine* engine, const wchar_t* filePath) {
             }
             ch.mutedL = ch.mutedR = (ch.monitor == MonitorState::Off);
             if (!devId.empty()) {
-                const auto& list = (idx == WasapiEngine::RETURN_INDEX) ? outputs : inputs;
+                const auto& list = (idx == engine->ReturnIndex()) ? outputs : inputs;
                 int byId = findIdxById(list, devId);
                 if (byId >= 0 && byId != ch.inputDeviceIndex) {
                     dbglog::Writef("LoadRoutesFromFile: IN %d index %d -> %d (device id match)", idx, ch.inputDeviceIndex, byId);
@@ -1304,7 +1600,7 @@ static bool LoadRoutesFromFile(WasapiEngine* engine, const wchar_t* filePath) {
                     dbglog::Writef("LoadRoutesFromFile: IN %d device id not found (%ls), keeping index %d", idx, devId.c_str(), ch.inputDeviceIndex);
                 }
             }
-        } else if (type == L"OUT" && idx >= 0 && idx < WasapiEngine::NUM_OUTPUTS) {
+        } else if (type == L"OUT" && idx >= 0 && idx < engine->NumOutputs()) {
             auto& ch = engine->GetOutputChannel(idx);
             int mL = 0, mR = 0;
             iss >> ch.outputDeviceIndex >> ch.gainL >> ch.gainR >> mL >> mR;
@@ -1352,25 +1648,32 @@ static void SaveRoutesDialog(HWND hwnd) {
         return list[devIdx].id;
     };
 
-    for (int i = 0; i < WasapiEngine::NUM_INPUTS; ++i) {
+    const int nIn = g_engine->NumInputs();
+    const int nOut = g_engine->NumOutputs();
+    // v2 header: file version + active strip counts
+    out << L"PATCHBAY 2\n";
+    out << L"STRIPS " << nIn << L" " << nOut << L"\n";
+    for (int i = 0; i < nIn; ++i) {
         const auto& ch = g_engine->GetInputChannel(i);
         out << L"IN " << i << L" " << ch.inputDeviceIndex << L" ";
-        for (int r = 0; r < WasapiEngine::NUM_OUTPUTS; ++r) {
+        for (int r = 0; r < nOut; ++r) {
             out << (ch.routedTo[r] ? 1 : 0) << L" ";
         }
         bool inMuted = (ch.monitor == MonitorState::Off);
         out << ch.gainL << L" " << ch.gainR << L" " << (inMuted ? 1 : 0) << L" " << (inMuted ? 1 : 0)
-            << L" MON " << (int)ch.monitor << L" FOLD " << (ch.monoFold ? 1 : 0);
+            << L" MON " << (int)ch.monitor << L" FOLD " << (ch.monoFold ? 1 : 0)
+            << L" OFF " << ch.channelOffset;
         // The Return strip's index refers to the OUTPUT (render) device list
-        std::wstring devId = (i == WasapiEngine::RETURN_INDEX)
+        std::wstring devId = (i == g_engine->ReturnIndex())
             ? idFor(outputs, ch.inputDeviceIndex) : idFor(inputs, ch.inputDeviceIndex);
         if (!devId.empty()) out << L" " << devId;
         out << L"\n";
     }
-    for (int o = 0; o < WasapiEngine::NUM_OUTPUTS; ++o) {
+    for (int o = 0; o < nOut; ++o) {
         const auto& ch = g_engine->GetOutputChannel(o);
         out << L"OUT " << o << L" " << ch.outputDeviceIndex << L" "
-            << ch.gainL << L" " << ch.gainR << L" " << (ch.mutedL ? 1 : 0) << L" " << (ch.mutedR ? 1 : 0);
+            << ch.gainL << L" " << ch.gainR << L" " << (ch.mutedL ? 1 : 0) << L" " << (ch.mutedR ? 1 : 0)
+            << L" OFF " << ch.channelOffset;
         std::wstring devId = idFor(outputs, ch.outputDeviceIndex);
         if (!devId.empty()) out << L" " << devId;
         out << L"\n";
@@ -1487,6 +1790,10 @@ static LRESULT CALLBACK MixerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 g_hoverDeviceStrip = -1;
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
+            if (g_hoverAddBtn != 0) {
+                g_hoverAddBtn = 0;
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
             if (g_menuHover >= 0) {
                 g_menuHover = -1;
                 InvalidateRect(hwnd, nullptr, FALSE);
@@ -1540,21 +1847,21 @@ static LRESULT CALLBACK MixerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             POINT pt = { (short)LOWORD(lParam), (short)HIWORD(lParam) };
             RECT rc;
             GetClientRect(hwnd, &rc);
-            StripLayout strips[kTotalStrips];
+            StripLayout strips[kMaxGuiStrips];
             ComputeLayout(rc, ComputeHeader(rc), strips);
 
-            for (int i = 0; i < kTotalStrips; ++i) {
+            for (int i = 0; i < TOTAL_STRIPS(); ++i) {
                 const StripLayout& s = strips[i];
                 if (PtInRect(&s.panel, pt) && pt.y >= s.faderTrackL.top - 10 && pt.y <= s.faderTrackL.bottom + 10 && g_engine) {
                     int midX = (s.panel.left + s.panel.right) / 2;
                     bool isLeft = (pt.x < midX);
-                    if (i == kMasterStrip) {
+                    if (i == MASTER_STRIP()) {
                         g_engine->SetMasterGain(0.8f);
-                    } else if (i < WasapiEngine::NUM_INPUTS) {
+                    } else if (i < IN_COUNT()) {
                         auto& ch = g_engine->GetInputChannel(i);
                         if (isLeft) ch.gainL = 0.8f; else ch.gainR = 0.8f;
                     } else {
-                        auto& ch = g_engine->GetOutputChannel(i - WasapiEngine::NUM_INPUTS);
+                        auto& ch = g_engine->GetOutputChannel(i - IN_COUNT());
                         if (isLeft) ch.gainL = 0.8f; else ch.gainR = 0.8f;
                     }
                     InvalidateRect(hwnd, nullptr, FALSE);
@@ -1577,19 +1884,60 @@ static LRESULT CALLBACK MixerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 }
             }
 
-            StripLayout strips[kTotalStrips];
+            StripLayout strips[kMaxGuiStrips];
             ComputeLayout(rc, hm, strips);
 
-            for (int i = 0; i < kTotalStrips; ++i) {
-                bool isInput = (i < WasapiEngine::NUM_INPUTS);
-                int idx = isInput ? i : (i - WasapiEngine::NUM_INPUTS);
+            // +/− strip buttons on the group boxes (shift+click on "+" adds all;
+            // plain right-click is handled in WM_RBUTTONDOWN)
+            {
+                const int numIn = IN_COUNT();
+                const int numOut = OUT_COUNT();
+                bool overInAdd = PtInRect(&g_addInBtn, pt);
+                bool overInRem = PtInRect(&g_remInBtn, pt);
+                bool overOutAdd = PtInRect(&g_addOutBtn, pt);
+                bool overOutRem = PtInRect(&g_remOutBtn, pt);
+                if (overInAdd || overOutAdd) {
+                    if (wParam & MK_SHIFT) AddAllStrips(overInAdd);
+                    else AddStripWithAutoDevice(overInAdd);
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                if (overInRem && numIn > 2) { RemoveLastStrip(true); InvalidateRect(hwnd, nullptr, FALSE); return 0; }
+                if (overOutRem && numOut > 1) { RemoveLastStrip(false); InvalidateRect(hwnd, nullptr, FALSE); return 0; }
+            }
+
+            for (int i = 0; i < TOTAL_STRIPS(); ++i) {
+                bool isInput = (i < IN_COUNT());
+                int idx = isInput ? i : (i - IN_COUNT());
                 const StripLayout& s = strips[i];
 
-                if (PtInRect(&s.deviceBtn, pt) && i != kMasterStrip) {
+                if (PtInRect(&s.deviceBtn, pt) && i != MASTER_STRIP()) {
                     POINT screenPt = { s.deviceBtn.left, s.deviceBtn.bottom };
                     ClientToScreen(hwnd, &screenPt);
                     ShowDeviceMenu(hwnd, isInput, idx, screenPt);
                     return 0;
+                }
+                // Channel-pair cycle (endpoints with more than one stereo pair)
+                if (PtInRect(&s.pairBtn, pt) && i != MASTER_STRIP() && g_engine && !(wParam & (MK_SHIFT | MK_CONTROL))) {
+                    if (isInput) {
+                        auto& ch = g_engine->GetInputChannel(idx);
+                        int devIdx = ch.inputDeviceIndex;
+                        int pairs = (idx == RETURN_STRIP())
+                            ? 1 : DevicePairCount(true, devIdx);
+                        if (pairs > 1) {
+                            ch.channelOffset = (ch.channelOffset + 1) % pairs;
+                            InvalidateRect(hwnd, nullptr, FALSE);
+                            return 0;
+                        }
+                    } else {
+                        auto& ch = g_engine->GetOutputChannel(idx);
+                        int pairs = DevicePairCount(false, ch.outputDeviceIndex);
+                        if (pairs > 1) {
+                            ch.channelOffset = (ch.channelOffset + 1) % pairs;
+                            InvalidateRect(hwnd, nullptr, FALSE);
+                            return 0;
+                        }
+                    }
                 }
                 if (PtInCircle(pt, s.jackCenter, 14)) {
                     if (isInput) {
@@ -1601,7 +1949,7 @@ static LRESULT CALLBACK MixerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     InvalidateRect(hwnd, nullptr, FALSE);
                     return 0;
                 }
-                if (PtInRect(&s.monitorBtn, pt) && i == kMasterStrip && g_engine) {
+                if (PtInRect(&s.monitorBtn, pt) && i == MASTER_STRIP() && g_engine) {
                     g_engine->SetMasterMuted(!g_engine->IsMasterMuted());
                     InvalidateRect(hwnd, nullptr, FALSE);
                     return 0;
@@ -1644,6 +1992,13 @@ static LRESULT CALLBACK MixerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             }
             return 0;
         }
+        case WM_RBUTTONDOWN: {
+            // Right click on a "+" strip button: add all remaining endpoint pairs
+            POINT pt = { (short)LOWORD(lParam), (short)HIWORD(lParam) };
+            if (PtInRect(&g_addInBtn, pt)) { AddAllStrips(true); InvalidateRect(hwnd, nullptr, FALSE); return 0; }
+            if (PtInRect(&g_addOutBtn, pt)) { AddAllStrips(false); InvalidateRect(hwnd, nullptr, FALSE); return 0; }
+            break;
+        }
         case WM_MOUSEMOVE: {
             if (g_draggingFaderStrip < 0) {
                 // Hover feedback: full device name appears in the header hint
@@ -1667,14 +2022,23 @@ static LRESULT CALLBACK MixerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     InvalidateRect(hwnd, nullptr, FALSE);
                 }
 
-                StripLayout hstrips[kTotalStrips];
+                StripLayout hstrips[kMaxGuiStrips];
                 ComputeLayout(hrc, hhm, hstrips);
                 int hover = -1;
-                for (int i = 0; i < kTotalStrips; ++i) {
-                    if (i != kMasterStrip && PtInRect(&hstrips[i].deviceBtn, hpt)) { hover = i; break; }
+                for (int i = 0; i < TOTAL_STRIPS(); ++i) {
+                    if (i != MASTER_STRIP() && PtInRect(&hstrips[i].deviceBtn, hpt)) { hover = i; break; }
                 }
                 if (hover != g_hoverDeviceStrip) {
                     g_hoverDeviceStrip = hover;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+                int addHover = 0;
+                if (PtInRect(&g_addInBtn, hpt)) addHover = 1;
+                else if (PtInRect(&g_remInBtn, hpt)) addHover = 2;
+                else if (PtInRect(&g_addOutBtn, hpt)) addHover = 3;
+                else if (PtInRect(&g_remOutBtn, hpt)) addHover = 4;
+                if (addHover != g_hoverAddBtn) {
+                    g_hoverAddBtn = addHover;
                     InvalidateRect(hwnd, nullptr, FALSE);
                 }
             }
@@ -1682,20 +2046,20 @@ static LRESULT CALLBACK MixerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 int my = (short)HIWORD(lParam);
                 RECT rc;
                 GetClientRect(hwnd, &rc);
-                StripLayout strips[kTotalStrips];
+                StripLayout strips[kMaxGuiStrips];
                 ComputeLayout(rc, ComputeHeader(rc), strips);
 
                 const StripLayout& s = strips[g_draggingFaderStrip];
                 int faderH = s.faderTrackL.bottom - s.faderTrackL.top;
                 float norm = std::clamp(1.0f - (float)(my - s.faderTrackL.top) / (float)faderH, 0.0f, 1.0f);
 
-                if (g_draggingFaderStrip == kMasterStrip) {
+                if (g_draggingFaderStrip == MASTER_STRIP()) {
                     g_engine->SetMasterGain(norm);
-                } else if (g_draggingFaderStrip < WasapiEngine::NUM_INPUTS) {
+                } else if (g_draggingFaderStrip < IN_COUNT()) {
                     auto& ch = g_engine->GetInputChannel(g_draggingFaderStrip);
                     if (g_draggingFaderSide == 0) ch.gainL = norm; else ch.gainR = norm;
                 } else {
-                    auto& ch = g_engine->GetOutputChannel(g_draggingFaderStrip - WasapiEngine::NUM_INPUTS);
+                    auto& ch = g_engine->GetOutputChannel(g_draggingFaderStrip - IN_COUNT());
                     if (g_draggingFaderSide == 0) ch.gainL = norm; else ch.gainR = norm;
                 }
                 InvalidateRect(hwnd, nullptr, FALSE);

@@ -5,6 +5,10 @@
 #include <cstring>
 #include <cstdio>
 
+static bool SendPacket(HANDLE pipe, const PipePacket& pkt);
+static bool ReadPacket(HANDLE pipe, PipePacket& pkt);
+static bool TryConnectPipe(HANDLE* outPipe);
+
 AsioMixerDriver::AsioMixerDriver() {
     dbglog::Writef("driver ctor");
 }
@@ -40,6 +44,26 @@ ULONG STDMETHODCALLTYPE AsioMixerDriver::Release() {
 ASIOBool STDMETHODCALLTYPE AsioMixerDriver::init(void* sysHandle) {
     m_sysHandle = static_cast<HWND>(sysHandle);
     dbglog::Writef("driver init sysHandle=%p", sysHandle);
+    // Light probe: learn the tray's active strip counts without launching
+    // anything, so the host sees the real channel layout at selection time.
+    if (!m_bridge && m_pipe == INVALID_HANDLE_VALUE) {
+        HANDLE pipe = INVALID_HANDLE_VALUE;
+        if (TryConnectPipe(&pipe)) {
+            PipePacket q = {};
+            q.msg = kMsgQuery;
+            q.pid = GetCurrentProcessId();
+            if (SendPacket(pipe, q) && ReadPacket(pipe, q) && q.msg == kMsgQueryOk && q.ok &&
+                q.inputCount > 0 && q.inputCount <= kMaxBridgeInputs &&
+                q.outputCount > 0 && q.outputCount <= kMaxBridgeOutputs) {
+                m_numInChannels = (long)q.inputCount * 2;
+                m_numOutChannels = (long)q.outputCount * 2;
+                m_pipe = pipe;  // reused by the later AttachBridge
+                dbglog::Writef("driver init: tray reports in=%u out=%u strips", q.inputCount, q.outputCount);
+            } else {
+                CloseHandle(pipe);
+            }
+        }
+    }
     return 1; // TRUE
 }
 
@@ -69,8 +93,12 @@ ASIOError STDMETHODCALLTYPE AsioMixerDriver::start() {
         return ASE_HWMalfunction;
     }
     // Skip stale buffered audio from any previous session
-    for (int i = 0; i < kBridgeInputs; ++i) ShmRingSkipToLatest(m_bridge->in[i]);
-    for (int o = 0; o < kBridgeOutputs; ++o) ShmRingSkipToLatest(m_bridge->out[o]);
+    const int nIn = (m_bridge->inputCount > 0 && m_bridge->inputCount <= kMaxBridgeInputs)
+                        ? (int)m_bridge->inputCount : kDefaultBridgeInputs;
+    const int nOut = (m_bridge->outputCount > 0 && m_bridge->outputCount <= kMaxBridgeOutputs)
+                        ? (int)m_bridge->outputCount : kDefaultBridgeOutputs;
+    for (int i = 0; i < nIn; ++i) ShmRingSkipToLatest(m_bridge->in[i]);
+    for (int o = 0; o < nOut; ++o) ShmRingSkipToLatest(m_bridge->out[o]);
     m_running = true;
     StartStreaming();
     return ASE_OK;
@@ -87,8 +115,8 @@ ASIOError STDMETHODCALLTYPE AsioMixerDriver::stop() {
 }
 
 ASIOError STDMETHODCALLTYPE AsioMixerDriver::getChannels(long* numInputChannels, long* numOutputChannels) {
-    if (numInputChannels) *numInputChannels = kNumInputChannels;
-    if (numOutputChannels) *numOutputChannels = kNumOutputChannels;
+    if (numInputChannels) *numInputChannels = m_numInChannels;
+    if (numOutputChannels) *numOutputChannels = m_numOutChannels;
     return ASE_OK;
 }
 
@@ -150,25 +178,38 @@ ASIOError STDMETHODCALLTYPE AsioMixerDriver::getSamplePosition(ASIOSamples* sPos
     return ASE_OK;
 }
 
-static void GetAsioChannelName(bool isInput, long channel, char* name, size_t nameSize) {
+// Convert a wide strip name from the shm header into an ASIO name,
+// leaving room for the lane suffix.
+static void FormatAsioName(const wchar_t* wide, char lane, char* name, size_t nameSize) {
+    char base[40];
+    int n = WideCharToMultiByte(CP_ACP, 0, wide, -1, base, (int)sizeof(base) - 4, nullptr, nullptr);
+    if (n <= 0) base[0] = '\0';
+    else base[sizeof(base) - 4] = '\0';
+    if (base[0] == '\0') {
+        std::snprintf(name, nameSize, "Ch %c", lane);
+    } else {
+        std::snprintf(name, nameSize, "%s %c", base, lane);
+    }
+}
+
+// Offline fallback names (tray not reachable, shm header empty)
+static void GetAsioChannelName(bool isInput, long channel, long numIn, long numOut, char* name, size_t nameSize) {
+    long strip = channel / 2;
+    char lane = (channel % 2 == 0) ? 'L' : 'R';
     if (isInput) {
-        long strip = channel / 2;
-        char lane = (channel % 2 == 0) ? 'L' : 'R';
-        if (strip < 6) {
-            std::snprintf(name, nameSize, "In %ld %c", strip + 1, lane);
-        } else {
+        if (strip == numIn / 2 - 1) {
             std::snprintf(name, nameSize, "Return %c", lane);
+        } else {
+            std::snprintf(name, nameSize, "In %ld %c", strip + 1, lane);
         }
     } else {
-        long strip = channel / 2;
-        char lane = (channel % 2 == 0) ? 'L' : 'R';
         std::snprintf(name, nameSize, "Out %ld %c", strip + 1, lane);
     }
 }
 
 ASIOError STDMETHODCALLTYPE AsioMixerDriver::getChannelInfo(ASIOChannelInfo* info) {
     if (!info) return ASE_InvalidParameter;
-    long maxChannel = info->isInput ? kNumInputChannels : kNumOutputChannels;
+    long maxChannel = info->isInput ? m_numInChannels : m_numOutChannels;
     if (info->channel < 0 || info->channel >= maxChannel) return ASE_InvalidParameter;
 
     bool opened = info->isInput
@@ -177,7 +218,24 @@ ASIOError STDMETHODCALLTYPE AsioMixerDriver::getChannelInfo(ASIOChannelInfo* inf
     info->isActive = opened ? 1 : 0;
     info->channelGroup = 0;
     info->type = ASIOSTFloat32LSB;
-    GetAsioChannelName(info->isInput != 0, info->channel, info->name, sizeof(info->name));
+
+    // Prefer the strip names written by the tray into the shm header
+    bool named = false;
+    if (m_bridge) {
+        const long strip = info->channel / 2;
+        const char lane = (info->channel % 2 == 0) ? 'L' : 'R';
+        if (info->isInput && strip < kMaxBridgeInputs && m_bridge->inputNames[strip][0]) {
+            FormatAsioName(m_bridge->inputNames[strip], lane, info->name, sizeof(info->name));
+            named = true;
+        } else if (!info->isInput && strip < kMaxBridgeOutputs && m_bridge->outputNames[strip][0]) {
+            FormatAsioName(m_bridge->outputNames[strip], lane, info->name, sizeof(info->name));
+            named = true;
+        }
+    }
+    if (!named) {
+        GetAsioChannelName(info->isInput != 0, info->channel, m_numInChannels, m_numOutChannels,
+                           info->name, sizeof(info->name));
+    }
     return ASE_OK;
 }
 
@@ -190,7 +248,7 @@ ASIOError STDMETHODCALLTYPE AsioMixerDriver::createBuffers(ASIOBufferInfo* buffe
     m_doubleBuffers[1].assign(numChannels, std::vector<float>(bufferSize, 0.0f));
 
     for (long i = 0; i < numChannels; ++i) {
-        long maxChannel = bufferInfos[i].isInput ? kNumInputChannels : kNumOutputChannels;
+        long maxChannel = bufferInfos[i].isInput ? m_numInChannels : m_numOutChannels;
         if (bufferInfos[i].channelNum < 0 || bufferInfos[i].channelNum >= maxChannel) {
             return ASE_InvalidParameter;
         }
@@ -315,6 +373,24 @@ bool AsioMixerDriver::AttachBridge() {
         }
     }
 
+    // Ask the tray for the active strip counts before sizing the header
+    int inCount = kDefaultBridgeInputs;
+    int outCount = kDefaultBridgeOutputs;
+    {
+        PipePacket q = {};
+        q.msg = kMsgQuery;
+        q.pid = GetCurrentProcessId();
+        if (SendPacket(m_pipe, q) && ReadPacket(m_pipe, q) && q.msg == kMsgQueryOk && q.ok &&
+            q.inputCount > 0 && q.inputCount <= kMaxBridgeInputs &&
+            q.outputCount > 0 && q.outputCount <= kMaxBridgeOutputs) {
+            inCount = (int)q.inputCount;
+            outCount = (int)q.outputCount;
+            dbglog::Writef("AttachBridge: tray reports in=%d out=%d strips", inCount, outCount);
+        } else {
+            dbglog::Writef("AttachBridge: query failed, using defaults in=%d out=%d", inCount, outCount);
+        }
+    }
+
     // Create the shared memory bridge
     static std::atomic<unsigned> s_seq{0};
     m_shmName = L"Local\\PatchbayBridge_";
@@ -339,24 +415,59 @@ bool AsioMixerDriver::AttachBridge() {
     m_bridge->version = kBridgeVersion;
     m_bridge->sampleRate = kBridgeSampleRate;
     m_bridge->pid = GetCurrentProcessId();
+    m_bridge->inputCount = (unsigned)inCount;
+    m_bridge->outputCount = (unsigned)outCount;
 
-    PipePacket pkt = {};
-    pkt.msg = kMsgAttach;
-    pkt.pid = GetCurrentProcessId();
-    pkt.sampleRate = kBridgeSampleRate;
-    wcsncpy(pkt.shmName, m_shmName.c_str(), 159);
-    if (!SendPacket(m_pipe, pkt)) {
-        dbglog::Writef("AttachBridge: ATTACH send failed gle=%lu", GetLastError());
-        DetachBridge();
-        return false;
-    }
-    PipePacket reply = {};
-    if (!ReadPacket(m_pipe, reply) || reply.msg != kMsgAttachOk || !reply.ok) {
+    // Attach; if the tray rejects the counts (engine changed between query
+    // and attach) it replies with fresh counts and we retry.
+    bool attached = false;
+    for (int attempt = 0; attempt < 3 && !attached; ++attempt) {
+        PipePacket pkt = {};
+        pkt.msg = kMsgAttach;
+        pkt.pid = GetCurrentProcessId();
+        pkt.sampleRate = kBridgeSampleRate;
+        pkt.inputCount = m_bridge->inputCount;
+        pkt.outputCount = m_bridge->outputCount;
+        wcsncpy(pkt.shmName, m_shmName.c_str(), 159);
+        if (!SendPacket(m_pipe, pkt)) {
+            dbglog::Writef("AttachBridge: ATTACH send failed gle=%lu", GetLastError());
+            DetachBridge();
+            return false;
+        }
+        PipePacket reply = {};
+        if (!ReadPacket(m_pipe, reply)) {
+            dbglog::Writef("AttachBridge: ATTACH read failed gle=%lu", GetLastError());
+            DetachBridge();
+            return false;
+        }
+        if (reply.msg == kMsgAttachOk && reply.ok) {
+            attached = true;
+            break;
+        }
+        if (reply.msg == kMsgAttachOk &&
+            reply.inputCount > 0 && reply.inputCount <= kMaxBridgeInputs &&
+            reply.outputCount > 0 && reply.outputCount <= kMaxBridgeOutputs &&
+            ((unsigned)inCount != reply.inputCount || (unsigned)outCount != reply.outputCount)) {
+            inCount = (int)reply.inputCount;
+            outCount = (int)reply.outputCount;
+            m_bridge->inputCount = (unsigned)inCount;
+            m_bridge->outputCount = (unsigned)outCount;
+            dbglog::Writef("AttachBridge: counts changed, retrying with in=%d out=%d", inCount, outCount);
+            continue;
+        }
         dbglog::Writef("AttachBridge: ATTACH rejected (msg=%u ok=%u)", reply.msg, reply.ok);
         DetachBridge();
         return false;
     }
-    dbglog::Writef("AttachBridge: attached %ls", m_shmName.c_str());
+    if (!attached) {
+        dbglog::Writef("AttachBridge: giving up after retries");
+        DetachBridge();
+        return false;
+    }
+    m_numInChannels = inCount * 2;
+    m_numOutChannels = outCount * 2;
+    dbglog::Writef("AttachBridge: attached %ls (asio in=%ld out=%ld)", m_shmName.c_str(),
+                   m_numInChannels, m_numOutChannels);
     return true;
 }
 
@@ -424,6 +535,11 @@ void AsioMixerDriver::StreamingLoop() {
 
     while (m_streaming.load()) {
         const long frames = m_bufferFrames;
+        // Active strip counts from the shm header (may grow/shrink while streaming)
+        const int nIn = (m_bridge->inputCount > 0 && m_bridge->inputCount <= kMaxBridgeInputs)
+                            ? (int)m_bridge->inputCount : kDefaultBridgeInputs;
+        const int nOut = (m_bridge->outputCount > 0 && m_bridge->outputCount <= kMaxBridgeOutputs)
+                            ? (int)m_bridge->outputCount : kDefaultBridgeOutputs;
         if (stereoIn.size() < static_cast<size_t>(frames) * 2) stereoIn.resize(frames * 2, 0.0f);
         if (stereoOut.size() < static_cast<size_t>(frames) * 2) stereoOut.resize(frames * 2, 0.0f);
 
@@ -432,7 +548,7 @@ void AsioMixerDriver::StreamingLoop() {
         //    device clock and this loop's clock are independent; without a
         //    bound the ring slowly fills to capacity (~340 ms) and latency
         //    grows unbounded. Drop backlog beyond ~43 ms.
-        for (int strip = 0; strip < kBridgeInputs; ++strip) {
+        for (int strip = 0; strip < nIn; ++strip) {
             if (m_bridge->in[strip].writeIdx - m_bridge->in[strip].readIdx > 2048) {
                 ShmRingSkipToLatest(m_bridge->in[strip]);
                 dbglog::Writef("StreamingLoop: drift skip on in[%d] (backlog > 2048 frames)", strip);
@@ -460,7 +576,7 @@ void AsioMixerDriver::StreamingLoop() {
         }
 
         // 3. Consume what the host wrote and feed the shared output rings
-        for (int strip = 0; strip < kBridgeOutputs; ++strip) {
+        for (int strip = 0; strip < nOut; ++strip) {
             bool any = false;
             for (long f = 0; f < frames; ++f) {
                 stereoOut[f * 2] = 0.0f;
@@ -507,8 +623,12 @@ void AsioMixerDriver::StreamingLoop() {
             dbglog::Writef("StreamingLoop: bridge stalled (pump gone), re-attaching");
             DetachBridge();
             if (AttachBridge()) {
-                for (int i = 0; i < kBridgeInputs; ++i) ShmRingSkipToLatest(m_bridge->in[i]);
-                for (int o = 0; o < kBridgeOutputs; ++o) ShmRingSkipToLatest(m_bridge->out[o]);
+                const int nIn = (m_bridge->inputCount > 0 && m_bridge->inputCount <= kMaxBridgeInputs)
+                                    ? (int)m_bridge->inputCount : kDefaultBridgeInputs;
+                const int nOut = (m_bridge->outputCount > 0 && m_bridge->outputCount <= kMaxBridgeOutputs)
+                                    ? (int)m_bridge->outputCount : kDefaultBridgeOutputs;
+                for (int i = 0; i < nIn; ++i) ShmRingSkipToLatest(m_bridge->in[i]);
+                for (int o = 0; o < nOut; ++o) ShmRingSkipToLatest(m_bridge->out[o]);
                 lastPumpWrite = m_bridge->in[0].writeIdx;
                 dbglog::Writef("StreamingLoop: re-attached to host");
             } else {

@@ -40,7 +40,7 @@ echo [installer] Compiling with %NSIS_EXE% ...
 
 rem Optional Authenticode signing (installer\sign.bat; no-op when the
 rem SIGN_CERT_SHA1 / SIGN_PFX env vars are not set).
-call "installer\sign.bat" "dist\Patchbay-Setup-1.3.1.exe"
+call "installer\sign.bat" "dist\Patchbay-Setup-1.4.0.exe"
 
-echo [installer] OK: dist\Patchbay-Setup-1.3.1.exe
+echo [installer] OK: dist\Patchbay-Setup-1.4.0.exe
 endlocal

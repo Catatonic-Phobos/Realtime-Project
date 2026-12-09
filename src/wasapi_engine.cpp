@@ -150,22 +150,22 @@ WasapiEngine::~WasapiEngine() {
 }
 
 void WasapiEngine::PushAsioInputFrames(int inputCh, const float* stereo, size_t frames) {
-    if (inputCh < 0 || inputCh >= NUM_INPUTS) return;
+    if (inputCh < 0 || inputCh >= MAX_INPUTS) return;
     m_asioIn[inputCh].Push(stereo, frames);
 }
 
 size_t WasapiEngine::PopAsioInputFrames(int inputCh, float* dst, size_t frames) {
-    if (inputCh < 0 || inputCh >= NUM_INPUTS) return 0;
+    if (inputCh < 0 || inputCh >= MAX_INPUTS) return 0;
     return m_asioIn[inputCh].Pop(dst, frames);
 }
 
 void WasapiEngine::PushAsioOutputFrames(int outputCh, const float* stereo, size_t frames) {
-    if (outputCh < 0 || outputCh >= NUM_OUTPUTS) return;
+    if (outputCh < 0 || outputCh >= MAX_OUTPUTS) return;
     m_asioOut[outputCh].Push(stereo, frames);
 }
 
 size_t WasapiEngine::PopAsioOutputFrames(int outputCh, float* dst, size_t frames) {
-    if (outputCh < 0 || outputCh >= NUM_OUTPUTS) return 0;
+    if (outputCh < 0 || outputCh >= MAX_OUTPUTS) return 0;
     return m_asioOut[outputCh].Pop(dst, frames);
 }
 
@@ -201,10 +201,26 @@ static void EnumerateEndpoints(EDataFlow dataFlow, bool isInput, std::vector<Aud
                         pProps->Release();
                     }
 
+                    // Probe the mix-format channel count so the GUI knows how
+                    // many stereo pairs an endpoint offers (e.g. 18i8 ADAT).
+                    int channels = 2;
+                    {
+                        IAudioClient* probe = nullptr;
+                        if (SUCCEEDED(pDevice->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)&probe)) && probe) {
+                            WAVEFORMATEX* mix = nullptr;
+                            if (SUCCEEDED(probe->GetMixFormat(&mix)) && mix) {
+                                channels = (mix->nChannels >= 1) ? mix->nChannels : 2;
+                                CoTaskMemFree(mix);
+                            }
+                            probe->Release();
+                        }
+                    }
+
                     AudioDeviceInfo info;
                     info.id = pwszID ? pwszID : L"";
                     info.name = friendlyName;
                     info.isInput = isInput;
+                    info.channels = channels;
                     outList.push_back(std::move(info));
 
                     if (pwszID) CoTaskMemFree(pwszID);
@@ -241,19 +257,130 @@ std::vector<AudioDeviceInfo> WasapiEngine::GetOutputDevices() const {
     return m_outputDevices;
 }
 
+// ---------------------------------------------------------------------------
+// Strip management (runtime-configurable channel counts)
+
+int WasapiEngine::AddInputStrip() {
+    int n = m_numInputs.load(std::memory_order_relaxed);
+    if (n < 1 || n >= MAX_INPUTS) return -1;
+    // Insert before the Return strip (always last)
+    const int at = n - 1;
+    for (int i = n; i > at; --i) m_inputs[i] = m_inputs[i - 1];
+    m_inputs[at] = InputChannelConfig{};
+    m_numInputs.store(n + 1, std::memory_order_relaxed);
+    RequestStreamsReopen();
+    dbglog::Writef("engine: input strip inserted at %d (count=%d)", at, n + 1);
+    return at;
+}
+
+bool WasapiEngine::RemoveInputStrip(int strip) {
+    int n = m_numInputs.load(std::memory_order_relaxed);
+    if (strip < 0 || strip >= n - 1 || n <= 2) return false;  // keep 1 IN + Return
+    for (int i = strip; i < n - 1; ++i) m_inputs[i] = m_inputs[i + 1];
+    m_inputs[n - 1] = InputChannelConfig{};
+    m_numInputs.store(n - 1, std::memory_order_relaxed);
+    RequestStreamsReopen();
+    dbglog::Writef("engine: input strip %d removed (count=%d)", strip, n - 1);
+    return true;
+}
+
+int WasapiEngine::AddOutputStrip() {
+    int n = m_numOutputs.load(std::memory_order_relaxed);
+    if (n < 1 || n >= MAX_OUTPUTS) return -1;
+    m_outputs[n] = OutputChannelConfig{};
+    m_numOutputs.store(n + 1, std::memory_order_relaxed);
+    RequestStreamsReopen();
+    dbglog::Writef("engine: output strip added at %d (count=%d)", n, n + 1);
+    return n;
+}
+
+bool WasapiEngine::RemoveOutputStrip(int strip) {
+    int n = m_numOutputs.load(std::memory_order_relaxed);
+    if (strip < 0 || strip >= n || n <= 1) return false;  // keep at least one Out
+    for (int i = strip; i < n - 1; ++i) m_outputs[i] = m_outputs[i + 1];
+    m_outputs[n - 1] = OutputChannelConfig{};
+    m_numOutputs.store(n - 1, std::memory_order_relaxed);
+    RequestStreamsReopen();
+    dbglog::Writef("engine: output strip %d removed (count=%d)", strip, n - 1);
+    return true;
+}
+
+static void ShortenDeviceName(const std::wstring& full, wchar_t* dst, size_t cch) {
+    // "Analogue 1-2 (Focusrite USB Audio)" -> "Analogue 1-2"
+    std::wstring s = full;
+    size_t p = s.find(L" (");
+    if (p != std::wstring::npos && p > 0) s.resize(p);
+    if (s.empty()) s = full;
+    _snwprintf_s(dst, cch, _TRUNCATE, L"%s", s.c_str());
+}
+
+void WasapiEngine::BuildBridgeNames(wchar_t inNames[][kBridgeNameChars], int maxIn,
+                                    wchar_t outNames[][kBridgeNameChars], int maxOut) const {
+    // Snapshot the device lists (they change on RefreshDevices from other threads)
+    std::vector<AudioDeviceInfo> ins, outs;
+    {
+        std::lock_guard<std::mutex> lk(m_devicesMutex);
+        ins = m_inputDevices;
+        outs = m_outputDevices;
+    }
+    const int nIn = m_numInputs.load(std::memory_order_relaxed);
+    for (int i = 0; i < maxIn; ++i) {
+        inNames[i][0] = L'\0';
+        if (i >= nIn) continue;
+        if (i == nIn - 1) {
+            _snwprintf_s(inNames[i], kBridgeNameChars, _TRUNCATE, L"Return");
+            continue;
+        }
+        const auto& cfg = m_inputs[i];
+        if (cfg.inputDeviceIndex >= 0 && cfg.inputDeviceIndex < (int)ins.size()) {
+            wchar_t dev[kBridgeNameChars];
+            ShortenDeviceName(ins[cfg.inputDeviceIndex].name, dev, kBridgeNameChars);
+            if (cfg.channelOffset > 0) {
+                _snwprintf_s(inNames[i], kBridgeNameChars, _TRUNCATE, L"IN %d (%s %d-%d)",
+                             i + 1, dev, cfg.channelOffset * 2 + 1, cfg.channelOffset * 2 + 2);
+            } else {
+                _snwprintf_s(inNames[i], kBridgeNameChars, _TRUNCATE, L"IN %d (%s)", i + 1, dev);
+            }
+        } else if (cfg.channelOffset > 0) {
+            _snwprintf_s(inNames[i], kBridgeNameChars, _TRUNCATE, L"IN %d (%d-%d)",
+                         i + 1, cfg.channelOffset * 2 + 1, cfg.channelOffset * 2 + 2);
+        } else {
+            _snwprintf_s(inNames[i], kBridgeNameChars, _TRUNCATE, L"IN %d", i + 1);
+        }
+    }
+    const int nOut = m_numOutputs.load(std::memory_order_relaxed);
+    for (int o = 0; o < maxOut; ++o) {
+        outNames[o][0] = L'\0';
+        if (o >= nOut) continue;
+        const auto& cfg = m_outputs[o];
+        if (cfg.outputDeviceIndex >= 0 && cfg.outputDeviceIndex < (int)outs.size()) {
+            wchar_t dev[kBridgeNameChars];
+            ShortenDeviceName(outs[cfg.outputDeviceIndex].name, dev, kBridgeNameChars);
+            if (cfg.channelOffset > 0) {
+                _snwprintf_s(outNames[o], kBridgeNameChars, _TRUNCATE, L"OUT %d (%s %d-%d)",
+                             o + 1, dev, cfg.channelOffset * 2 + 1, cfg.channelOffset * 2 + 2);
+            } else {
+                _snwprintf_s(outNames[o], kBridgeNameChars, _TRUNCATE, L"OUT %d (%s)", o + 1, dev);
+            }
+        } else {
+            _snwprintf_s(outNames[o], kBridgeNameChars, _TRUNCATE, L"OUT %d", o + 1);
+        }
+    }
+}
+
 // Simple stereo float32 ring buffer with independent read cursors per output
 struct StereoRingBuffer {
     std::vector<float> data;
     size_t capacityFrames = 0;
     size_t writePos = 0;
-    size_t readPos[WasapiEngine::NUM_OUTPUTS] = {0};
-    size_t countFrames[WasapiEngine::NUM_OUTPUTS] = {0};
+    size_t readPos[WasapiEngine::MAX_OUTPUTS] = {0};
+    size_t countFrames[WasapiEngine::MAX_OUTPUTS] = {0};
 
     void Init(size_t frames) {
         capacityFrames = frames;
         data.assign(frames * 2, 0.0f);
         writePos = 0;
-        for (int o = 0; o < WasapiEngine::NUM_OUTPUTS; ++o) {
+        for (int o = 0; o < WasapiEngine::MAX_OUTPUTS; ++o) {
             readPos[o] = 0;
             countFrames[o] = 0;
         }
@@ -261,7 +388,7 @@ struct StereoRingBuffer {
 
     void Push(const float* src, size_t frames) {
         for (size_t i = 0; i < frames; ++i) {
-            for (int o = 0; o < WasapiEngine::NUM_OUTPUTS; ++o) {
+            for (int o = 0; o < WasapiEngine::MAX_OUTPUTS; ++o) {
                 if (countFrames[o] == capacityFrames) {
                     readPos[o] = (readPos[o] + 1) % capacityFrames;
                     --countFrames[o];
@@ -294,6 +421,7 @@ struct ActiveCapture {
     IAudioCaptureClient* capture = nullptr;
     int deviceIdx = -1;
     int channels = 2;   // Channel count of the format the client was initialized with
+    int offset = 0;     // Active stereo pair inside the stream (channelOffset * 2 = first channel)
     StereoRingBuffer ring;
 };
 
@@ -302,6 +430,8 @@ struct ActiveRender {
     IAudioRenderClient* render = nullptr;
     UINT32 bufferFrames = 0;
     int deviceIdx = -1;
+    int channels = 2;   // Channel count of the format the client was initialized with
+    int offset = 0;     // Active stereo pair inside the stream
 };
 
 static WAVEFORMATEX MakeFloatStereoFormat(uint32_t sampleRate) {
@@ -348,23 +478,48 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
         REFERENCE_TIME hnsInputDuration = 0;        // Let WASAPI use device's native minimum period (prevents Initialize failure)
         REFERENCE_TIME hnsOutputDuration = 100000; // 480 frames @ 48000 Hz (10ms)
 
-        ActiveCapture captures[NUM_INPUTS];
-        ActiveRender renders[NUM_OUTPUTS];
-        for (int i = 0; i < NUM_INPUTS; ++i) {
+        ActiveCapture captures[MAX_INPUTS];
+        ActiveRender renders[MAX_OUTPUTS];
+        for (int i = 0; i < MAX_INPUTS; ++i) {
             captures[i].ring.Init(masterRate / 5); // 200ms ring buffer
         }
 
         auto openStreams = [&]() {
             if (!pEnum) return;
-            for (int i = 0; i < NUM_INPUTS; ++i) {
+            const int numIn = m_numInputs.load(std::memory_order_relaxed);
+            const int numOut = m_numOutputs.load(std::memory_order_relaxed);
+            // Release captures/renders beyond the active strip count
+            // (strips were removed while the engine was running)
+            for (int i = numIn; i < MAX_INPUTS; ++i) {
+                if (captures[i].client || captures[i].capture || captures[i].deviceIdx != -1) {
+                    if (captures[i].client) captures[i].client->Stop();
+                    if (captures[i].capture) { captures[i].capture->Release(); captures[i].capture = nullptr; }
+                    if (captures[i].client) { captures[i].client->Release(); captures[i].client = nullptr; }
+                    captures[i].deviceIdx = -1;
+                    captures[i].offset = 0;
+                }
+            }
+            for (int o = numOut; o < MAX_OUTPUTS; ++o) {
+                if (renders[o].client || renders[o].render || renders[o].deviceIdx != -1) {
+                    if (renders[o].client) renders[o].client->Stop();
+                    if (renders[o].render) { renders[o].render->Release(); renders[o].render = nullptr; }
+                    if (renders[o].client) { renders[o].client->Release(); renders[o].client = nullptr; }
+                    renders[o].deviceIdx = -1;
+                    renders[o].offset = 0;
+                    renders[o].channels = 2;
+                }
+            }
+            for (int i = 0; i < numIn; ++i) {
                 int devIdx = m_inputs[i].inputDeviceIndex;
+                const int cfgOffset = (m_inputs[i].channelOffset > 0) ? m_inputs[i].channelOffset : 0;
                 // The Return strip captures the LOOPBACK of a render (output) device
-                const bool isReturn = (i == RETURN_INDEX);
-                if (devIdx != captures[i].deviceIdx) {
+                const bool isReturn = (i == numIn - 1);
+                if (devIdx != captures[i].deviceIdx || cfgOffset != captures[i].offset) {
                     if (captures[i].client) captures[i].client->Stop();
                     if (captures[i].capture) { captures[i].capture->Release(); captures[i].capture = nullptr; }
                     if (captures[i].client) { captures[i].client->Release(); captures[i].client = nullptr; }
                     captures[i].deviceIdx = devIdx;
+                    captures[i].offset = cfgOffset;
                     captures[i].channels = 2;
                     captures[i].ring.Init(masterRate / 5);
 
@@ -463,13 +618,16 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                 }
             }
 
-            for (int o = 0; o < NUM_OUTPUTS; ++o) {
+            for (int o = 0; o < numOut; ++o) {
                 int devIdx = m_outputs[o].outputDeviceIndex;
-                if (devIdx != renders[o].deviceIdx) {
+                const int cfgOffset = (m_outputs[o].channelOffset > 0) ? m_outputs[o].channelOffset : 0;
+                if (devIdx != renders[o].deviceIdx || cfgOffset != renders[o].offset) {
                     if (renders[o].client) renders[o].client->Stop();
                     if (renders[o].render) { renders[o].render->Release(); renders[o].render = nullptr; }
                     if (renders[o].client) { renders[o].client->Release(); renders[o].client = nullptr; }
                     renders[o].deviceIdx = devIdx;
+                    renders[o].offset = cfgOffset;
+                    renders[o].channels = 2;
 
                     std::wstring devId;
                     {
@@ -478,21 +636,42 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                     }
 
                     if (!devId.empty()) {
-                        dbglog::Writef("openStreams: rend[%d] devIdx=%d id=%ls", o, devIdx, devId.c_str());
+                        dbglog::Writef("openStreams: rend[%d] devIdx=%d off=%d id=%ls", o, devIdx, cfgOffset, devId.c_str());
                         IMMDevice* pDev = nullptr;
                         HRESULT hrGet = pEnum->GetDevice(devId.c_str(), &pDev);
                         if (SUCCEEDED(hrGet) && pDev) {
                             HRESULT hrAct = pDev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)&renders[o].client);
                             dbglog::Writef("openStreams: rend[%d] Activate hr=0x%08lX", o, hrAct);
+                            bool opened = false;
                             if (SUCCEEDED(hrAct) && renders[o].client) {
-                                DWORD flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-                                HRESULT hrInit = renders[o].client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, hnsOutputDuration, 0, &wfx, nullptr);
-                                dbglog::Writef("openStreams: rend[%d] Initialize hr=0x%08lX", o, hrInit);
-                                if (SUCCEEDED(hrInit)) {
+                                // Multi-channel endpoints with a pair beyond the
+                                // first selected: initialize with the native mix
+                                // format and render into the selected pair slots.
+                                if (cfgOffset > 0) {
+                                    WAVEFORMATEX* mix = nullptr;
+                                    if (SUCCEEDED(renders[o].client->GetMixFormat(&mix)) && mix) {
+                                        if (mix->nSamplesPerSec == (DWORD)masterRate && mix->nChannels >= cfgOffset * 2 + 2) {
+                                            HRESULT hrInit = renders[o].client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, hnsOutputDuration, 0, mix, nullptr);
+                                            dbglog::Writef("openStreams: rend[%d] Initialize(mix %dch, pair %d) hr=0x%08lX", o, mix->nChannels, cfgOffset, hrInit);
+                                            if (SUCCEEDED(hrInit)) {
+                                                renders[o].channels = mix->nChannels;
+                                                opened = true;
+                                            }
+                                        }
+                                        CoTaskMemFree(mix);
+                                    }
+                                }
+                                if (!opened) {
+                                    DWORD flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+                                    HRESULT hrInit = renders[o].client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, hnsOutputDuration, 0, &wfx, nullptr);
+                                    dbglog::Writef("openStreams: rend[%d] Initialize hr=0x%08lX", o, hrInit);
+                                    opened = SUCCEEDED(hrInit);
+                                }
+                                if (opened) {
                                     renders[o].client->GetBufferSize(&renders[o].bufferFrames);
                                     HRESULT hrSvc = renders[o].client->GetService(__uuidof(IAudioRenderClient), (void**)&renders[o].render);
                                     HRESULT hrStart = renders[o].client->Start();
-                                    dbglog::Writef("openStreams: rend[%d] buf=%u GetService hr=0x%08lX Start hr=0x%08lX", o, renders[o].bufferFrames, hrSvc, hrStart);
+                                    dbglog::Writef("openStreams: rend[%d] buf=%u ch=%d GetService hr=0x%08lX Start hr=0x%08lX", o, renders[o].bufferFrames, renders[o].channels, hrSvc, hrStart);
                                 }
                             }
                             pDev->Release();
@@ -510,22 +689,26 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
         auto lastBeat = std::chrono::steady_clock::now();
         UINT32 lastMaster = 0;
         unsigned long long iterCount = 0;
-        float maxPeakSinceBeat[NUM_INPUTS][2] = {};
-        float maxOutPeakSinceBeat[NUM_OUTPUTS][2] = {};
+        float maxPeakSinceBeat[MAX_INPUTS][2] = {};
+        float maxOutPeakSinceBeat[MAX_OUTPUTS][2] = {};
         unsigned long long outWriteCount = 0;
-        unsigned long long asioPopSinceBeat[NUM_OUTPUTS] = {};
-        size_t asioInPendingSinceBeat[NUM_INPUTS] = {};
+        unsigned long long asioPopSinceBeat[MAX_OUTPUTS] = {};
+        size_t asioInPendingSinceBeat[MAX_INPUTS] = {};
 
         while (m_running.load()) {
             ++iterCount;
+            // Active strip counts, re-read every iteration so strip
+            // add/remove from the GUI is picked up immediately.
+            const int numIn = m_numInputs.load(std::memory_order_relaxed);
+            const int numOut = m_numOutputs.load(std::memory_order_relaxed);
             if (std::chrono::steady_clock::now() - lastBeat > std::chrono::seconds(2)) {
                 lastBeat = std::chrono::steady_clock::now();
                 int activeCaps = 0, activeRends = 0;
-                for (int i = 0; i < NUM_INPUTS; ++i) if (captures[i].capture) ++activeCaps;
-                for (int o = 0; o < NUM_OUTPUTS; ++o) if (renders[o].render) ++activeRends;
-                dbglog::Writef("engine heartbeat: iter=%llu activeCaps=%d activeRends=%d lastMaster=%u outWrites=%llu",
-                               iterCount, activeCaps, activeRends, lastMaster, outWriteCount);
-                for (int i = 0; i < NUM_INPUTS; ++i) {
+                for (int i = 0; i < numIn; ++i) if (captures[i].capture) ++activeCaps;
+                for (int o = 0; o < numOut; ++o) if (renders[o].render) ++activeRends;
+                dbglog::Writef("engine heartbeat: iter=%llu in=%d out=%d activeCaps=%d activeRends=%d lastMaster=%u outWrites=%llu",
+                               iterCount, numIn, numOut, activeCaps, activeRends, lastMaster, outWriteCount);
+                for (int i = 0; i < numIn; ++i) {
                     if (maxPeakSinceBeat[i][0] > 0.01f || maxPeakSinceBeat[i][1] > 0.01f)
                         dbglog::Writef("  in[%d] maxPeak L=%.3f R=%.3f routed=%d%d%d%d",
                                        i, maxPeakSinceBeat[i][0], maxPeakSinceBeat[i][1],
@@ -534,22 +717,22 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                     maxPeakSinceBeat[i][0] = 0.0f;
                     maxPeakSinceBeat[i][1] = 0.0f;
                 }
-                for (int o = 0; o < NUM_OUTPUTS; ++o) {
+                for (int o = 0; o < numOut; ++o) {
                     if (maxOutPeakSinceBeat[o][0] > 0.01f || maxOutPeakSinceBeat[o][1] > 0.01f)
                         dbglog::Writef("  out[%d] maxPeak L=%.3f R=%.3f", o, maxOutPeakSinceBeat[o][0], maxOutPeakSinceBeat[o][1]);
                     maxOutPeakSinceBeat[o][0] = 0.0f;
                     maxOutPeakSinceBeat[o][1] = 0.0f;
                 }
-                for (int i = 0; i < NUM_INPUTS; ++i) {
+                for (int i = 0; i < numIn; ++i) {
                     size_t pend = (size_t)(m_asioIn[i].writePos.load() - m_asioIn[i].readPos.load());
                     if (pend > 0) asioInPendingSinceBeat[i] = pend;
                 }
-                for (int i = 0; i < NUM_INPUTS; ++i) {
+                for (int i = 0; i < numIn; ++i) {
                     if (asioInPendingSinceBeat[i] > 0)
                         dbglog::Writef("  dawIn[%d] pending=%zu frames queued for DAW", i, asioInPendingSinceBeat[i]);
                     asioInPendingSinceBeat[i] = 0;
                 }
-                for (int o = 0; o < NUM_OUTPUTS; ++o) {
+                for (int o = 0; o < numOut; ++o) {
                     size_t pend = (size_t)(m_asioOut[o].writePos.load() - m_asioOut[o].readPos.load());
                     if (asioPopSinceBeat[o] > 0 || pend > 0)
                         dbglog::Writef("  dawOut[%d] popped=%llu pending=%zu (frames returned by DAW)", o, asioPopSinceBeat[o], pend);
@@ -563,13 +746,13 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
             // stream down so openStreams() re-creates them from scratch.
             if (m_streamsDirty.exchange(false)) {
                 dbglog::Writef("auto-heal: device change detected, reopening all streams");
-                for (int i = 0; i < NUM_INPUTS; ++i) {
+                for (int i = 0; i < numIn; ++i) {
                     if (captures[i].client) captures[i].client->Stop();
                     if (captures[i].capture) { captures[i].capture->Release(); captures[i].capture = nullptr; }
                     if (captures[i].client) { captures[i].client->Release(); captures[i].client = nullptr; }
                     captures[i].deviceIdx = -1;
                 }
-                for (int o = 0; o < NUM_OUTPUTS; ++o) {
+                for (int o = 0; o < numOut; ++o) {
                     if (renders[o].client) renders[o].client->Stop();
                     if (renders[o].render) { renders[o].render->Release(); renders[o].render = nullptr; }
                     if (renders[o].client) { renders[o].client->Release(); renders[o].client = nullptr; }
@@ -600,7 +783,7 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
             }
 
             // 1. Drain ALL available capture packets into each input's ring buffer
-            for (int i = 0; i < NUM_INPUTS; ++i) {
+            for (int i = 0; i < numIn; ++i) {
                 float pL = m_inputs[i].peakL * 0.88f;
                 float pR = m_inputs[i].peakR * 0.88f;
                 // Monitor switch: where the post-fader signal is allowed to go
@@ -619,9 +802,13 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                                 if (!(flags & AUDCLNT_BUFFERFLAGS_SILENT) && pData) {
                                     const float* src = reinterpret_cast<const float*>(pData);
                                     const int ch = (captures[i].channels >= 1) ? captures[i].channels : 2;
+                                    // Stereo pair selected for this strip inside
+                                    // the endpoint's channel stream
+                                    int off = captures[i].offset * 2;
+                                    if (off + 1 >= ch) off = 0;
                                     for (UINT32 f = 0; f < numFrames; ++f) {
-                                        float l = src[f * ch];
-                                        float r = (ch > 1) ? src[f * ch + 1] : l;
+                                        float l = src[f * ch + off];
+                                        float r = (ch > off + 1) ? src[f * ch + off + 1] : l;
                                         if (m_inputs[i].monoFold) {
                                             // Static MONO: whichever channel carries
                                             // signal is mirrored into the silent one.
@@ -655,7 +842,7 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
 
             // 2. Determine master clock frames to advance based on active outputs (or 480 frames = 10ms)
             UINT32 masterFrames = 0;
-            for (int o = 0; o < NUM_OUTPUTS; ++o) {
+            for (int o = 0; o < numOut; ++o) {
                 if (renders[o].render && renders[o].client) {
                     UINT32 padding = 0;
                     if (SUCCEEDED(renders[o].client->GetCurrentPadding(&padding))) {
@@ -675,7 +862,7 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
             if (tempIn.size() < masterFrames * 2) tempIn.resize(masterFrames * 2);
 
             // 3. Mix routed inputs into each active output
-            for (int o = 0; o < NUM_OUTPUTS; ++o) {
+            for (int o = 0; o < numOut; ++o) {
                 float pL = m_outputs[o].peakL * 0.88f;
                 float pR = m_outputs[o].peakR * 0.88f;
 
@@ -686,7 +873,7 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                         UINT32 toWrite = std::min(avail, masterFrames);
                         if (toWrite > 0) {
                             std::fill_n(tempOut.begin(), toWrite * 2, 0.0f);
-                            for (int i = 0; i < NUM_INPUTS; ++i) {
+                            for (int i = 0; i < numIn; ++i) {
                                 if (m_inputs[i].routedTo[o] && captures[i].ring.countFrames[o] > 0) {
                                     captures[i].ring.ReadForOutput(o, tempIn.data(), toWrite);
                                     for (UINT32 f = 0; f < toWrite * 2; ++f) {
@@ -724,7 +911,20 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                             }
                             BYTE* pData = nullptr;
                             if (SUCCEEDED(renders[o].render->GetBuffer(toWrite, &pData)) && pData) {
-                                std::memcpy(pData, tempOut.data(), toWrite * 2 * sizeof(float));
+                                const int rch = renders[o].channels;
+                                if (rch > 2) {
+                                    // Multi-channel mix format: write the strip's
+                                    // stereo pair into its channel slots, silence elsewhere
+                                    const int dstOff = renders[o].offset * 2;
+                                    float* out = reinterpret_cast<float*>(pData);
+                                    std::fill_n(out, (size_t)toWrite * rch, 0.0f);
+                                    for (UINT32 f = 0; f < toWrite; ++f) {
+                                        out[(size_t)f * rch + dstOff] = tempOut[f * 2];
+                                        out[(size_t)f * rch + dstOff + 1] = tempOut[f * 2 + 1];
+                                    }
+                                } else {
+                                    std::memcpy(pData, tempOut.data(), toWrite * 2 * sizeof(float));
+                                }
                                 renders[o].render->ReleaseBuffer(toWrite, 0);
                                 ++outWriteCount;
                             }
@@ -738,11 +938,11 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
             Sleep(1);
         }
 
-        for (int i = 0; i < NUM_INPUTS; ++i) {
+        for (int i = 0; i < MAX_INPUTS; ++i) {
             if (captures[i].client) { captures[i].client->Stop(); captures[i].client->Release(); }
             if (captures[i].capture) captures[i].capture->Release();
         }
-        for (int o = 0; o < NUM_OUTPUTS; ++o) {
+        for (int o = 0; o < MAX_OUTPUTS; ++o) {
             if (renders[o].client) { renders[o].client->Stop(); renders[o].client->Release(); }
             if (renders[o].render) renders[o].render->Release();
         }

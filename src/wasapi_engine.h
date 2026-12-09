@@ -7,20 +7,23 @@
 #include <mutex>
 #include <thread>
 #include <cstdint>
+#include "bridge_ipc.h"
 
 // ASIO channel layout exposed to the host (Reaper):
-//   Inputs : 6 IN + 1 Return, each L/R  -> 14 mono input channels
-//   Outputs: 4 OUT, each L/R            -> 8 mono output channels
+//   Inputs : N IN strips (incl. Return), each L/R  -> 2N mono input channels
+//   Outputs: M OUT strips, each L/R                -> 2M mono output channels
 //   Master : internal gain only, never exposed as ASIO I/O
-constexpr int kMixerInputs = 7;  // 6 IN + 1 Audio Return
-constexpr int kMixerOutputs = 4;
-constexpr int kAsioInputChannels = kMixerInputs * 2;    // 14
-constexpr int kAsioOutputChannels = kMixerOutputs * 2;  // 8
+//
+// Strip counts are runtime-configurable (up to kMaxMixerInputs/kMaxMixerOutputs)
+// so multi-channel interfaces (e.g. a Scarlett 18i8 that exposes several
+// stereo endpoints) can use all of their pairs. Default remains 6 IN + Return
+// and 4 OUT, matching v1 patches and drivers.
 
 struct AudioDeviceInfo {
     std::wstring id;
     std::wstring name;
     bool isInput = false;
+    int channels = 2;   // channel count of the endpoint mix format (probed on refresh)
 };
 
 // Per-input monitor switch (like the DAW's record-monitor modes):
@@ -31,7 +34,8 @@ enum class MonitorState : int { Off = 0, DawOnly = 1, On = 2 };
 
 struct InputChannelConfig {
     int inputDeviceIndex = -1;   // Index into inputDevices (-1 = None)
-    bool routedTo[kMixerOutputs] = { false, false, false, false }; // All inputs start unplugged/deactivated
+    int channelOffset = 0;       // Stereo pair inside the endpoint (0 = first pair)
+    bool routedTo[kMaxBridgeOutputs] = {}; // All inputs start unplugged/deactivated
     float gainL = 0.8f;
     float gainR = 0.8f;
     bool mutedL = false;
@@ -43,12 +47,14 @@ struct InputChannelConfig {
     // Static MONO toggle (strip button): mirrors the active channel into the
     // silent one frame-by-frame (guitar/mic sources). No detection, no state.
     bool monoFold = false;
-    // Note: for RETURN_INDEX the inputDeviceIndex indexes the OUTPUT device list instead,
-    // because the Return strip captures the loopback of a render endpoint.
+    // Note: for the Return strip the inputDeviceIndex indexes the OUTPUT device
+    // list instead, because the Return strip captures the loopback of a render
+    // endpoint. The Return strip is always the LAST input strip.
 };
 
 struct OutputChannelConfig {
     int outputDeviceIndex = -1;  // Index into outputDevices (-1 = None)
+    int channelOffset = 0;       // Stereo pair inside the endpoint (0 = first pair)
     float gainL = 0.8f;
     float gainR = 0.8f;
     bool mutedL = false;
@@ -103,9 +109,10 @@ struct AsioBridgeRing {
 
 class WasapiEngine {
 public:
-    static constexpr int NUM_INPUTS = kMixerInputs;
-    static constexpr int NUM_OUTPUTS = kMixerOutputs;
-    static constexpr int RETURN_INDEX = NUM_INPUTS - 1; // Loopback capture of a render device
+    static constexpr int MAX_INPUTS = kMaxBridgeInputs;
+    static constexpr int MAX_OUTPUTS = kMaxBridgeOutputs;
+    static constexpr int DEFAULT_INPUTS = kDefaultBridgeInputs;   // 6 IN + Return
+    static constexpr int DEFAULT_OUTPUTS = kDefaultBridgeOutputs;
 
     // Process-wide shared engine: every ASIO driver instance (audio + control panel)
     // must see the SAME patchbay state, routes and streams.
@@ -120,11 +127,30 @@ public:
     std::vector<AudioDeviceInfo> GetInputDevices() const;
     std::vector<AudioDeviceInfo> GetOutputDevices() const;
 
+    // Active strip counts (atomic: the audio thread reads them lock-free)
+    int NumInputs() const { return m_numInputs.load(std::memory_order_relaxed); }
+    int NumOutputs() const { return m_numOutputs.load(std::memory_order_relaxed); }
+    int ReturnIndex() const { return NumInputs() - 1; }  // Return strip is always last
+
     InputChannelConfig& GetInputChannel(int ch) { return m_inputs[ch]; }
     const InputChannelConfig& GetInputChannel(int ch) const { return m_inputs[ch]; }
 
     OutputChannelConfig& GetOutputChannel(int ch) { return m_outputs[ch]; }
     const OutputChannelConfig& GetOutputChannel(int ch) const { return m_outputs[ch]; }
+
+    // Strip management (any thread; inserts happen before the Return strip).
+    // Returns the new strip index or -1 when the cap is reached.
+    int AddInputStrip();
+    int AddOutputStrip();
+    // Removes a strip and shifts the following ones down. The Return strip and
+    // the last remaining strip cannot be removed. Triggers a stream reopen.
+    bool RemoveInputStrip(int strip);
+    bool RemoveOutputStrip(int strip);
+
+    // Channel names for the ASIO bridge header (e.g. "IN 3 (Anlg 3-4)").
+    // Called by the IPC pump; safe from any thread.
+    void BuildBridgeNames(wchar_t inNames[][kBridgeNameChars], int maxIn,
+                          wchar_t outNames[][kBridgeNameChars], int maxOut) const;
 
     float GetMasterGain() const { return m_masterGain.load(); }
     void SetMasterGain(float g) { m_masterGain.store(g); }
@@ -154,10 +180,14 @@ private:
     std::vector<AudioDeviceInfo> m_inputDevices;
     std::vector<AudioDeviceInfo> m_outputDevices;
     mutable std::mutex m_devicesMutex; // Guards the device lists (shared singleton)
-    std::array<InputChannelConfig, NUM_INPUTS> m_inputs;
-    std::array<OutputChannelConfig, NUM_OUTPUTS> m_outputs;
-    std::array<AsioBridgeRing, NUM_INPUTS> m_asioIn;
-    std::array<AsioBridgeRing, NUM_OUTPUTS> m_asioOut;
+    // Fixed-capacity strip storage: the audio thread reads these lock-free
+    // while the GUI inserts/removes strips (count changes are atomic).
+    std::array<InputChannelConfig, MAX_INPUTS> m_inputs;
+    std::array<OutputChannelConfig, MAX_OUTPUTS> m_outputs;
+    std::atomic<int> m_numInputs{DEFAULT_INPUTS};
+    std::atomic<int> m_numOutputs{DEFAULT_OUTPUTS};
+    std::array<AsioBridgeRing, MAX_INPUTS> m_asioIn;
+    std::array<AsioBridgeRing, MAX_OUTPUTS> m_asioOut;
     std::atomic<bool> m_running{false};
     std::atomic<bool> m_streamsDirty{false};
     std::atomic<float> m_masterGain{0.8f};

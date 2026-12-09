@@ -43,6 +43,12 @@ enum {
     T_BalloonTitle,   // tray balloon title
     T_BalloonBody,    // tray balloon body
     T_Language,       // Settings submenu label
+    T_AddStrip,       // "+" button tooltip (input group)
+    T_RemoveStrip,    // "-" button tooltip (input group)
+    T_AddOutStrip,    // "+" button tooltip (output group)
+    T_RemoveOutStrip, // "-" button tooltip (output group)
+    T_AddAllStrips,   // right-click on "+" (input group)
+    T_AddAllOutStrips,// right-click on "+" (output group)
     T_StringCount
 };
 
@@ -144,6 +150,42 @@ inline const wchar_t* const kStrings[T_StringCount][kLangCount] = {
     { L"Language", L"Idioma", L"Idioma", L"Langue",
       L"Sprache", L"Язык", L"语言", L"言語",
       L"اللغة", L"भाषा" },
+    // T_AddStrip
+    { L"Add input channel (right-click: add all)", L"Adicionar canal de entrada (botão direito: adicionar todos)",
+      L"Agregar canal de entrada (clic derecho: agregar todos)", L"Ajouter une entrée (clic droit : tout ajouter)",
+      L"Eingangskanal hinzufügen (Rechtsklick: alle hinzufügen)", L"Добавить входной канал (ПКМ: добавить все)",
+      L"添加输入通道（右键：全部添加）", L"入力チャンネルを追加（右クリック：すべて追加）",
+      L"إضافة قناة إدخال (زر أيمن: إضافة الكل)", L"इनपुट चैनल जोड़ें (राइट-क्लिक: सभी जोड़ें)" },
+    // T_RemoveStrip
+    { L"Remove last input channel", L"Remover o último canal de entrada",
+      L"Quitar el último canal de entrada", L"Supprimer la dernière entrée",
+      L"Letzten Eingangskanal entfernen", L"Удалить последний входной канал",
+      L"移除最后一个输入通道", L"最後の入力チャンネルを削除",
+      L"إزالة قناة الإدخال الأخيرة", L"आखिरी इनपुट चैनल हटाएं" },
+    // T_AddOutStrip
+    { L"Add output channel (right-click: add all)", L"Adicionar canal de saída (botão direito: adicionar todos)",
+      L"Agregar canal de salida (clic derecho: agregar todos)", L"Ajouter une sortie (clic droit : tout ajouter)",
+      L"Ausgangskanal hinzufügen (Rechtsklick: alle hinzufügen)", L"Добавить выходной канал (ПКМ: добавить все)",
+      L"添加输出通道（右键：全部添加）", L"出力チャンネルを追加（右クリック：すべて追加）",
+      L"إضافة قناة إخراج (زر أيمن: إضافة الكل)", L"आउटपुट चैनल जोड़ें (राइट-क्लिक: सभी जोड़ें)" },
+    // T_RemoveOutStrip
+    { L"Remove last output channel", L"Remover o último canal de saída",
+      L"Quitar el último canal de salida", L"Supprimer la dernière sortie",
+      L"Letzten Ausgangskanal entfernen", L"Удалить последний выходной канал",
+      L"移除最后一个输出通道", L"最後の出力チャンネルを削除",
+      L"إزالة قناة الإخراج الأخيرة", L"आखिरी आउटपुट चैनल हटाएं" },
+    // T_AddAllStrips
+    { L"Add all input channel pairs", L"Adicionar todos os pares de entrada",
+      L"Agregar todos los pares de entrada", L"Ajouter toutes les paires d'entrée",
+      L"Alle Eingangskanalpaare hinzufügen", L"Добавить все пары входных каналов",
+      L"添加所有输入声道对", L"すべての入力チャンネルペアを追加",
+      L"إضافة جميع أزواج قنوات الإدخال", L"सभी इनपुट चैनल जोड़े जोड़ें" },
+    // T_AddAllOutStrips
+    { L"Add all output channel pairs", L"Adicionar todos os pares de saída",
+      L"Agregar todos los pares de salida", L"Ajouter toutes les paires de sortie",
+      L"Alle Ausgangskanalpaare hinzufügen", L"Добавить все пары выходных каналов",
+      L"添加所有输出声道对", L"すべての出力チャンネルペアを追加",
+      L"إضافة جميع أزواج قنوات الإخراج", L"सभी आउटपुट चैनल जोड़े जोड़ें" },
 };
 
 inline const wchar_t* TR(int id) { return kStrings[id][g_lang]; }

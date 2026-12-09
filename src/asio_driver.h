@@ -7,9 +7,13 @@
 #include <chrono>
 
 // Channel layout seen by the host (Reaper):
-//   Inputs : In 1 L/R .. In 6 L/R + Return L/R  -> 14 channels
-//   Outputs: Out 1 L/R .. Out 4 L/R             -> 8 channels
+//   Inputs : strip 1 L/R .. strip N L/R (N = tray's active IN count, incl. Return)
+//   Outputs: strip 1 L/R .. strip M L/R (M = tray's active OUT count)
 //   Master is internal only and is not exposed to the host.
+//
+// Counts are learned from the tray at driver init (kMsgQuery) and fall back
+// to the v1 defaults when the tray is not running. Channel names come from
+// the shared-memory header, so DAW channel labels track the GUI strips.
 //
 // This driver is a thin IPC client: the WASAPI engine and the patchbay state
 // live in PatchbayTray.exe (started with Windows). Audio crosses processes
@@ -17,8 +21,8 @@
 // buffers and paces the stream.
 class AsioMixerDriver : public IASIO {
 public:
-    static constexpr long kNumInputChannels = kBridgeInputs * 2;   // 14
-    static constexpr long kNumOutputChannels = kBridgeOutputs * 2; // 8
+    static constexpr long kMaxInputChannels = kMaxBridgeInputs * 2;    // 64
+    static constexpr long kMaxOutputChannels = kMaxBridgeOutputs * 2;  // 32
 public:
     AsioMixerDriver();
     virtual ~AsioMixerDriver();
@@ -62,9 +66,13 @@ private:
     ASIOCallbacks m_callbacks = {};
     std::vector<std::vector<float>> m_doubleBuffers[2];
 
+    // Active channel counts (learned from the tray, defaults match v1)
+    long m_numInChannels = kDefaultBridgeInputs * 2;    // 14
+    long m_numOutChannels = kDefaultBridgeOutputs * 2;  // 8
+
     // Host-opened channel map: ASIO channel number -> buffer pair (nullptr when not opened)
-    void* m_inputBuffers[kNumInputChannels][2] = {};
-    void* m_outputBuffers[kNumOutputChannels][2] = {};
+    void* m_inputBuffers[kMaxInputChannels][2] = {};
+    void* m_outputBuffers[kMaxOutputChannels][2] = {};
     long m_bufferFrames = 0;
     int m_activeBuffer = 0;
     std::atomic<bool> m_streaming{false};

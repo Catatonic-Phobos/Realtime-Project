@@ -6,6 +6,7 @@
 #include <avrt.h>
 #include <thread>
 #include <atomic>
+#include <chrono>
 #include <cstring>
 
 namespace {
@@ -35,11 +36,23 @@ void PumpThread(ConnState* cs) {
     BridgeEntry* b = cs->bridge;
     WasapiEngine* engine = cs->engine;
     std::vector<float> tmp(4096 * 2, 0.0f);
-    dbglog::Writef("pump: enter (pid=%u)", b->layout->pid);
+    const int nIn = (b->layout->inputCount > 0 && b->layout->inputCount <= kMaxBridgeInputs)
+                        ? (int)b->layout->inputCount : kDefaultBridgeInputs;
+    const int nOut = (b->layout->outputCount > 0 && b->layout->outputCount <= kMaxBridgeOutputs)
+                        ? (int)b->layout->outputCount : kDefaultBridgeOutputs;
+    dbglog::Writef("pump: enter (pid=%u in=%d out=%d)", b->layout->pid, nIn, nOut);
+    // Channel names in the shm header drive the DAW's channel list; refresh
+    // them periodically so strip add/remove / device changes propagate.
+    auto refreshNames = [&]() {
+        engine->BuildBridgeNames(b->layout->inputNames, kMaxBridgeInputs,
+                                 b->layout->outputNames, kMaxBridgeOutputs);
+    };
+    refreshNames();
+    auto lastNames = std::chrono::steady_clock::now();
     while (b->pumpRun.load()) {
         bool any = false;
         // engine capture -> shared input rings (consumed later by the DAW)
-        for (int i = 0; i < kBridgeInputs; ++i) {
+        for (int i = 0; i < nIn; ++i) {
             size_t got;
             while ((got = engine->PopAsioInputFrames(i, tmp.data(), 1024)) > 0) {
                 ShmRingWrite(b->layout->in[i], tmp.data(), got);
@@ -47,7 +60,7 @@ void PumpThread(ConnState* cs) {
             }
         }
         // shared output rings (written by the DAW) -> engine render
-        for (int o = 0; o < kBridgeOutputs; ++o) {
+        for (int o = 0; o < nOut; ++o) {
             size_t got;
             while ((got = ShmRingRead(b->layout->out[o], tmp.data(), 1024)) > 0) {
                 engine->PushAsioOutputFrames(o, tmp.data(), got);
@@ -55,6 +68,10 @@ void PumpThread(ConnState* cs) {
             }
         }
         if (!any) Sleep(1);
+        if (std::chrono::steady_clock::now() - lastNames > std::chrono::milliseconds(500)) {
+            lastNames = std::chrono::steady_clock::now();
+            refreshNames();
+        }
     }
     if (hTask) AvRevertMmThreadCharacteristics(hTask);
     dbglog::Writef("pump: exit");
@@ -79,26 +96,58 @@ void ConnectionThread(ConnState* cs) {
         if (!ReadFile(pipe, &pkt, sizeof(pkt), &read, nullptr) || read != sizeof(pkt)) {
             break; // client disconnected or died
         }
-        if (pkt.msg == kMsgAttach) {
+        if (pkt.msg == kMsgQuery) {
+            WasapiEngine* engine = cs->engine;
+            PipePacket reply = {};
+            reply.msg = kMsgQueryOk;
+            reply.pid = GetCurrentProcessId();
+            reply.ok = 1;
+            reply.inputCount = (unsigned)engine->NumInputs();
+            reply.outputCount = (unsigned)engine->NumOutputs();
+            DWORD written = 0;
+            if (!WriteFile(pipe, &reply, sizeof(reply), &written, nullptr)) break;
+            dbglog::Writef("pipe: QUERY pid=%u -> in=%u out=%u", pkt.pid, reply.inputCount, reply.outputCount);
+        } else if (pkt.msg == kMsgAttach) {
+            WasapiEngine* engine = cs->engine;
             dbglog::Writef("pipe: ATTACH pid=%u shm=%ls", pkt.pid, pkt.shmName);
             DestroyBridge(cs); // one bridge per connection; a re-attach replaces it
             BridgeEntry* b = new BridgeEntry();
             b->mapFile = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, pkt.shmName);
+            DWORD mapErr = b->mapFile ? 0 : GetLastError();
             if (b->mapFile) {
                 b->layout = static_cast<BridgeLayout*>(
                     MapViewOfFile(b->mapFile, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(BridgeLayout)));
+                if (!b->layout) mapErr = GetLastError();
             }
+            if (!b->layout)
+                dbglog::Writef("pipe: ATTACH mapping failed open=%d view_err=%lu size=%zu",
+                               b->mapFile ? 1 : 0, (unsigned long)mapErr, sizeof(BridgeLayout));
+            // The header counts must match the engine's live strip counts; a
+            // mismatch means the engine changed between kMsgQuery and kMsgAttach
+            // and the client retries with fresh counts.
+            const unsigned wantIn = (unsigned)engine->NumInputs();
+            const unsigned wantOut = (unsigned)engine->NumOutputs();
             bool ok = b->layout && b->layout->magic == kBridgeMagic &&
-                      b->layout->version == kBridgeVersion;
+                      b->layout->version == kBridgeVersion &&
+                      b->layout->inputCount == wantIn &&
+                      b->layout->outputCount == wantOut;
             PipePacket reply = {};
             reply.msg = kMsgAttachOk;
             reply.pid = GetCurrentProcessId();
             reply.ok = ok ? 1 : 0;
+            reply.inputCount = wantIn;
+            reply.outputCount = wantOut;
+            if (ok) {
+                // Names are tray-owned: write the authoritative set before ACK
+                engine->BuildBridgeNames(b->layout->inputNames, kMaxBridgeInputs,
+                                         b->layout->outputNames, kMaxBridgeOutputs);
+            }
             DWORD written = 0;
             if (!WriteFile(pipe, &reply, sizeof(reply), &written, nullptr) || !ok) {
-                if (b->layout) dbglog::Writef("pipe: ATTACH rejected (bad mapping)");
+                if (b->layout) dbglog::Writef("pipe: ATTACH rejected (bad mapping or counts %u/%u vs %u/%u)",
+                                              b->layout ? b->layout->inputCount : 0, b->layout ? b->layout->outputCount : 0,
+                                              wantIn, wantOut);
                 DestroyBridge(cs);
-                if (!WriteFile(pipe, &reply, sizeof(reply), &written, nullptr)) break;
                 continue;
             }
             cs->bridge = b;
