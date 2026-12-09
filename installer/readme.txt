@@ -1,5 +1,15 @@
-Patchb@y (Realtime Project) 1.3
-===============================
+Patchb@y (Realtime Project) 1.3.1
+=================================
+
+Requirements / Dependencies
+---------------------------
+- Windows 10 or 11, 64-bit.
+- Visual C++ 2015-2022 Runtime (x64): bundled in this installer and
+  installed automatically (skipped if a recent version is already present).
+- VB-Cable (virtual audio device by VB-Audio): NOT bundled. The installer
+  downloads it from the official site (https://www.vb-audio.com) at install
+  time and runs the original package, unmodified. Needs internet; it can be
+  skipped (components page) and installed later.
 
 What was installed
 ------------------

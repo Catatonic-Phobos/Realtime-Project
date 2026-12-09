@@ -15,3 +15,8 @@ Patchbay (Realtime Project) - Licenca de uso
 
 3. Sem garantia: este software altera prioridades de processo e instala um
    driver ASIO virtual. Use por sua conta e risco.
+
+4. Microsoft Visual C++ 2015-2022 Redistributable (x64) vem embutido neste
+   instalador e e instalado em nome do usuario final. (c) Microsoft
+   Corporation. Redistribuicao conforme os termos da licenca da Microsoft
+   para o VC++ Redistributable; o software nao altera esse pacote.

@@ -23,7 +23,15 @@ if not defined NSIS_EXE (
 )
 
 if not exist dist mkdir dist
+
+rem VC++ Redistributable is not stored in git (*.exe is ignored); fetch the
+rem official package when missing so a fresh clone can build the installer.
+if not exist "installer\vc_redist.x64.exe" (
+    echo [installer] Downloading Microsoft VC++ 2015-2022 redistributable (x64)...
+    powershell -NoProfile -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri 'https://aka.ms/vs/17/release/vc_redist.x64.exe' -OutFile 'installer\vc_redist.x64.exe' -UseBasicParsing" || exit /b 1
+)
+
 echo [installer] Compiling with %NSIS_EXE% ...
 "%NSIS_EXE%" "installer\patchbay.nsi" || exit /b 1
-echo [installer] OK: dist\Patchbay-Setup-1.3.0.exe
+echo [installer] OK: dist\Patchbay-Setup-1.3.1.exe
 endlocal

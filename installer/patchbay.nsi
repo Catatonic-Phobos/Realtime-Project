@@ -9,7 +9,7 @@ Unicode true
 !include "x64.nsh"
 
 !define PRODUCT_NAME      "Patchb@y"
-!define PRODUCT_VERSION   "1.3.0"
+!define PRODUCT_VERSION   "1.3.1"
 !define PRODUCT_PUBLISHER "Realtime Project"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Patchbay"
 
@@ -22,10 +22,15 @@ InstallDirRegKey HKLM "Software\Patchbay" "InstallDir"
 RequestExecutionLevel admin
 SetCompressor /SOLID lzma
 
-VIProductVersion "1.3.0.0"
+; InstTypes: "Full" installs the app + VC++ runtime + VB-Cable (downloaded);
+; "Minimal" installs just the app (runtime still installed - it is required).
+InstType "Full (recommended)"
+InstType "Minimal"
+
+VIProductVersion "1.3.1.0"
 VIAddVersionKey /LANG=1033 "ProductName" "Patchb@y"
-VIAddVersionKey /LANG=1033 "FileVersion" "1.3.0.0"
-VIAddVersionKey /LANG=1033 "ProductVersion" "1.3.0.0"
+VIAddVersionKey /LANG=1033 "FileVersion" "1.3.1.0"
+VIAddVersionKey /LANG=1033 "ProductVersion" "1.3.1.0"
 VIAddVersionKey /LANG=1033 "CompanyName" "Realtime Project"
 VIAddVersionKey /LANG=1033 "FileDescription" "Patchb@y Setup - ASIO Mixer 6Ch"
 VIAddVersionKey /LANG=1033 "LegalCopyright" "(c) 2026 Realtime Project. VB-Cable by VB-Audio (downloaded at install time)."
@@ -51,10 +56,35 @@ VIAddVersionKey /LANG=1033 "LegalCopyright" "(c) 2026 Realtime Project. VB-Cable
 !insertmacro MUI_LANGUAGE "English"
 
 ; ---------------------------------------------------------------------------
+; Section: Visual C++ runtime (required by the app; bundled, silent install)
+; ---------------------------------------------------------------------------
+Section "Visual C++ 2015-2022 Runtime (x64)" SEC_VCR
+    SectionIn 1 2
+
+    ; vc_redist is idempotent: 0 = installed, 3010 = reboot needed,
+    ; 1638 = a newer runtime is already present. Always safe to run.
+    DetailPrint "Installing Visual C++ 2015-2022 Runtime (x64)..."
+    SetOutPath "$TEMP"
+    File "vc_redist.x64.exe"
+    ExecWait '"$TEMP\vc_redist.x64.exe" /install /quiet /norestart' $0
+    ${If} $0 == 0
+        DetailPrint "Visual C++ Runtime installed."
+    ${ElseIf} $0 == 3010
+        DetailPrint "Visual C++ Runtime installed - a reboot is recommended."
+        SetRebootFlag true
+    ${ElseIf} $0 == 1638
+        DetailPrint "A newer Visual C++ Runtime is already present - ok."
+    ${Else}
+        MessageBox MB_ICONEXCLAMATION|MB_OK \
+            "The Visual C++ Runtime installer returned code $0.$\nPatchb@y may fail to start.$\nDownload it manually from https://aka.ms/vs/17/release/vc_redist.x64.exe"
+    ${EndIf}
+SectionEnd
+
+; ---------------------------------------------------------------------------
 ; Section: core (always installed)
 ; ---------------------------------------------------------------------------
 Section "Patchb@y (ASIO driver + audio service)" SEC_CORE
-    SectionIn RO
+    SectionIn 1 2 RO
 
     ; This is an x64 product (Reaper x64 loads the DLL). Force the 64-bit
     ; registry view and the 64-bit System32 ($SYSDIR) for regsvr32.
@@ -134,6 +164,7 @@ SectionEnd
 ; Section: VB-Cable (download at install time from the official site)
 ; ---------------------------------------------------------------------------
 Section "Start Menu shortcuts" SEC_SM
+    SectionIn 1 2
     SetShellVarContext all
     ${If} $SMFolder == ""
         StrCpy $SMFolder "Patchbay"
@@ -147,11 +178,13 @@ Section "Start Menu shortcuts" SEC_SM
 SectionEnd
 
 Section /o "Desktop shortcut" SEC_DT
+    SectionIn 1
     SetShellVarContext all
     CreateShortCut "$DESKTOP\Patchb@y.lnk" "$INSTDIR\PatchbayTray.exe"
 SectionEnd
 
 Section "VB-Cable (downloads and installs if needed)" SEC_VBC
+    SectionIn 1
     ClearErrors
     ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Services\VBAudioVACMME" "ImagePath"
     ${IfNot} ${Errors}
@@ -190,6 +223,17 @@ Section "VB-Cable (downloads and installs if needed)" SEC_VBC
 
 done:
 SectionEnd
+
+; ---------------------------------------------------------------------------
+; Section descriptions (components page)
+; ---------------------------------------------------------------------------
+!insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
+    !insertmacro MUI_DESCRIPTION_TEXT ${SEC_VCR} "Microsoft Visual C++ 2015-2022 runtime (x64), bundled. Required for Patchb@y to start."
+    !insertmacro MUI_DESCRIPTION_TEXT ${SEC_CORE} "Patchb@y audio service + virtual ASIO driver (ASIO Mixer 6Ch). Required."
+    !insertmacro MUI_DESCRIPTION_TEXT ${SEC_SM} "Start Menu shortcuts."
+    !insertmacro MUI_DESCRIPTION_TEXT ${SEC_DT} "Desktop shortcut."
+    !insertmacro MUI_DESCRIPTION_TEXT ${SEC_VBC} "Virtual audio cable used for the WINDOWS return. Downloaded from the official VB-Audio site at install time (needs internet)."
+!insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 ; ---------------------------------------------------------------------------
 ; Uninstaller
