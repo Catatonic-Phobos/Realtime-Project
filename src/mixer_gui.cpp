@@ -1743,9 +1743,9 @@ static void LoadRoutesDialog(HWND hwnd) {
     }
 }
 
-void LoadLastPatchIfAny(WasapiEngine* engine) {
+bool LoadLastPatchIfAny(WasapiEngine* engine) {
     static bool g_routesLoaded = false;
-    if (g_routesLoaded || !engine) return;
+    if (g_routesLoaded || !engine) return false;
     g_routesLoaded = true;
     std::wstring cfgPath = GetLastPatchConfigPath();
     dbglog::Writef("LoadLastPatchIfAny: cfg=%ls", cfgPath.c_str());
@@ -1754,9 +1754,10 @@ void LoadLastPatchIfAny(WasapiEngine* engine) {
     if (cfg.is_open() && std::getline(cfg, lastPath) && !lastPath.empty()) {
         bool ok = LoadRoutesFromFile(engine, lastPath.c_str());
         dbglog::Writef("LoadLastPatchIfAny: LoadRoutesFromFile(%ls) -> %d", lastPath.c_str(), (int)ok);
-    } else {
-        dbglog::Writef("LoadLastPatchIfAny: no last_patch.txt or empty");
+        return ok;
     }
+    dbglog::Writef("LoadLastPatchIfAny: no last_patch.txt or empty");
+    return false;
 }
 
 static LRESULT CALLBACK MixerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {

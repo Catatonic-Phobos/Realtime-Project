@@ -242,9 +242,52 @@ void WasapiEngine::RefreshDevices() {
     std::vector<AudioDeviceInfo> inputs, outputs;
     EnumerateEndpoints(eCapture, true, inputs);
     EnumerateEndpoints(eRender, false, outputs);
-    std::lock_guard<std::mutex> lk(m_devicesMutex);
-    m_inputDevices = std::move(inputs);
-    m_outputDevices = std::move(outputs);
+    std::vector<int> deadIn, deadOut;
+    {
+        std::lock_guard<std::mutex> lk(m_devicesMutex);
+        // Re-match strip -> device references by endpoint ID so a device
+        // plugging or unplugging never shifts surviving strips onto the
+        // wrong device. Strips whose endpoint vanished are pruned.
+        const int nIn = m_numInputs.load(std::memory_order_relaxed);
+        for (int i = 0; i < nIn; ++i) {
+            auto& cfg = m_inputs[i];
+            // The Return strip indexes the OUTPUT device list (loopback)
+            const bool isReturn = (i == nIn - 1);
+            auto& oldList = isReturn ? m_outputDevices : m_inputDevices;
+            auto& newList = isReturn ? outputs : inputs;
+            const int oldIdx = cfg.inputDeviceIndex;
+            if (oldIdx < 0 || oldIdx >= (int)oldList.size()) continue;  // None stays None
+            const std::wstring& id = oldList[oldIdx].id;
+            int ni = -1;
+            for (size_t j = 0; j < newList.size(); ++j)
+                if (newList[j].id == id) { ni = (int)j; break; }
+            cfg.inputDeviceIndex = ni;
+            if (ni < 0 && !isReturn) deadIn.push_back(i);
+        }
+        const int nOut = m_numOutputs.load(std::memory_order_relaxed);
+        for (int o = 0; o < nOut; ++o) {
+            auto& cfg = m_outputs[o];
+            const int oldIdx = cfg.outputDeviceIndex;
+            if (oldIdx < 0 || oldIdx >= (int)m_outputDevices.size()) continue;
+            const std::wstring& id = m_outputDevices[oldIdx].id;
+            int ni = -1;
+            for (size_t j = 0; j < outputs.size(); ++j)
+                if (outputs[j].id == id) { ni = (int)j; break; }
+            cfg.outputDeviceIndex = ni;
+            if (ni < 0) deadOut.push_back(o);
+        }
+        m_inputDevices = std::move(inputs);
+        m_outputDevices = std::move(outputs);
+    }
+    // Prune strips whose endpoint no longer exists (descending: removal shifts indices)
+    for (int i = (int)deadIn.size() - 1; i >= 0; --i) {
+        dbglog::Writef("auto: IN strip %d removed (endpoint vanished)", deadIn[i]);
+        RemoveInputStrip(deadIn[i]);
+    }
+    for (int o = (int)deadOut.size() - 1; o >= 0; --o) {
+        dbglog::Writef("auto: OUT strip %d removed (endpoint vanished)", deadOut[o]);
+        RemoveOutputStrip(deadOut[o]);
+    }
 }
 
 std::vector<AudioDeviceInfo> WasapiEngine::GetInputDevices() const {
@@ -303,6 +346,95 @@ bool WasapiEngine::RemoveOutputStrip(int strip) {
     RequestStreamsReopen();
     dbglog::Writef("engine: output strip %d removed (count=%d)", strip, n - 1);
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// Auto strip management (device hot-plug)
+
+bool WasapiEngine::PairCovered(bool isInput, int devIdx, int pair) const {
+    if (isInput) {
+        const int n = m_numInputs.load(std::memory_order_relaxed);
+        for (int i = 0; i < n - 1; ++i) {   // Return never takes a capture endpoint
+            const auto& c = m_inputs[i];
+            if (c.inputDeviceIndex == devIdx && c.channelOffset == pair) return true;
+        }
+    } else {
+        const int n = m_numOutputs.load(std::memory_order_relaxed);
+        for (int o = 0; o < n; ++o) {
+            const auto& c = m_outputs[o];
+            if (c.outputDeviceIndex == devIdx && c.channelOffset == pair) return true;
+        }
+    }
+    return false;
+}
+
+// Adds one strip per (device, stereo pair) not covered by any strip yet.
+// Manual strips that duplicate an existing pair (layering) don't count as
+// coverage, but they also don't block the auto pass.
+int WasapiEngine::AddFreePairsForDevices(bool isInput) {
+    const auto devs = isInput ? GetInputDevices() : GetOutputDevices();
+    int added = 0;
+    for (size_t d = 0; d < devs.size(); ++d) {
+        const int pairs = std::max(1, devs[d].channels / 2);
+        for (int p = 0; p < pairs; ++p) {
+            if (PairCovered(isInput, (int)d, p)) continue;
+            const int idx = isInput ? AddInputStrip() : AddOutputStrip();
+            if (idx < 0) return added;   // strip cap reached
+            if (isInput) {
+                m_inputs[idx].inputDeviceIndex = (int)d;
+                m_inputs[idx].channelOffset = p;
+            } else {
+                m_outputs[idx].outputDeviceIndex = (int)d;
+                m_outputs[idx].channelOffset = p;
+            }
+            dbglog::Writef("auto: added %s strip %d (pair %d-%d)",
+                           isInput ? "IN" : "OUT", idx, p * 2 + 1, p * 2 + 2);
+            ++added;
+        }
+    }
+    return added;
+}
+
+void WasapiEngine::PopulateAllEndpoints() {
+    RefreshDevices();
+    const int a = AddFreePairsForDevices(true);
+    const int b = AddFreePairsForDevices(false);
+    dbglog::Writef("auto: populate all endpoints -> +%d IN, +%d OUT strips", a, b);
+}
+
+// Low-priority poller: full endpoint enumeration every 2.5 s costs a few ms
+// and catches hot-plug without an IMMNotificationClient COM sink.
+void WasapiEngine::DeviceWatcherLoop() {
+    dbglog::Writef("auto: device watcher running (poll 2.5s)");
+    std::vector<std::wstring> lastIn, lastOut;
+    {
+        std::lock_guard<std::mutex> lk(m_devicesMutex);
+        for (const auto& d : m_inputDevices) lastIn.push_back(d.id);
+        for (const auto& d : m_outputDevices) lastOut.push_back(d.id);
+    }
+    while (m_watcherRun.load()) {
+        Sleep(2500);
+        if (!m_watcherRun.load()) break;
+        std::vector<AudioDeviceInfo> ins, outs;
+        EnumerateEndpoints(eCapture, true, ins);
+        EnumerateEndpoints(eRender, false, outs);
+        std::vector<std::wstring> nowIn, nowOut;
+        for (const auto& d : ins) nowIn.push_back(d.id);
+        for (const auto& d : outs) nowOut.push_back(d.id);
+        if (nowIn == lastIn && nowOut == lastOut) continue;
+        dbglog::Writef("auto: device topology changed (IN %zu->%zu, OUT %zu->%zu)",
+                       lastIn.size(), nowIn.size(), lastOut.size(), nowOut.size());
+        RefreshDevices();   // remaps surviving strips by ID, prunes vanished
+        const int a = AddFreePairsForDevices(true);
+        const int b = AddFreePairsForDevices(false);
+        if (a || b) dbglog::Writef("auto: +%d IN / +%d OUT strips for new endpoints", a, b);
+        {
+            std::lock_guard<std::mutex> lk(m_devicesMutex);
+            lastIn = std::move(nowIn);
+            lastOut = std::move(nowOut);
+        }
+    }
+    dbglog::Writef("auto: device watcher exited");
 }
 
 static void ShortenDeviceName(const std::wstring& full, wchar_t* dst, size_t cch) {
@@ -454,6 +586,11 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
 
     // Always prefer 48000 Hz as master clock
     const uint32_t masterRate = 48000;
+
+    if (m_autoStrips.load(std::memory_order_relaxed) && !m_watcherThread.joinable()) {
+        m_watcherRun.store(true);
+        m_watcherThread = std::thread([this]() { DeviceWatcherLoop(); });
+    }
 
     m_audioThread = std::thread([this, masterRate]() {
         timeBeginPeriod(1);
@@ -959,6 +1096,8 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
 void WasapiEngine::Stop() {
     if (!m_running.exchange(false)) return;
     dbglog::Writef("engine Stop: joining audio thread");
+    m_watcherRun.store(false);
+    if (m_watcherThread.joinable()) m_watcherThread.join();
     if (m_audioThread.joinable()) {
         m_audioThread.join();
     }

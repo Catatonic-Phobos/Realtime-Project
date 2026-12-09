@@ -100,7 +100,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
     SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
 
     g_engine = &WasapiEngine::Instance();
-    LoadLastPatchIfAny(g_engine);
+    // Fresh start (no saved patch): open every endpoint Windows exposes.
+    // With a save, the patch defines the layout and the hot-plug watcher
+    // only reconciles devices that come and go afterwards.
+    if (!LoadLastPatchIfAny(g_engine)) g_engine->PopulateAllEndpoints();
     g_engine->Start(48000, 256);
     dbglog::Writef("tray: engine started (running=%d)", (int)g_engine->IsRunning());
 

@@ -6,4 +6,5 @@
 void ShowMixerWindow(HWND parent, WasapiEngine* engine);
 
 // Loads the last saved routes file once per process (no-op afterwards).
-void LoadLastPatchIfAny(WasapiEngine* engine);
+// Returns true only when a patch file was actually loaded.
+bool LoadLastPatchIfAny(WasapiEngine* engine);

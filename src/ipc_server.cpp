@@ -4,6 +4,7 @@
 #include "mixer_gui.h"
 #include "debug_log.h"
 #include <avrt.h>
+#include <sddl.h>
 #include <thread>
 #include <atomic>
 #include <chrono>
@@ -172,6 +173,21 @@ void ConnectionThread(ConnState* cs) {
 
 void ListenThread() {
     dbglog::Writef("pipe: listening on %ls", kPipeName);
+    // The tray may run elevated (installer autostart) while DAWs normally
+    // don't. An inherited high-IL pipe would reject medium-IL clients with
+    // ERROR_ACCESS_DENIED, so open it with an explicit DACL (everyone, this
+    // session only by Local\ prefix) and a medium mandatory label with
+    // no-write-up: medium and high clients can connect either way.
+    SECURITY_ATTRIBUTES sa = {};
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;WD)S:(ML;;NW;;;ME)",
+            SDDL_REVISION_1, &sd, nullptr)) {
+        dbglog::Writef("pipe: SDDL convert failed gle=%lu", GetLastError());
+    }
+    sa.nLength = sizeof(sa);
+    sa.lpSecurityDescriptor = sd;
+    sa.bInheritHandle = FALSE;
     while (g_serverRun.load()) {
         HANDLE pipe = CreateNamedPipeW(
             kPipeName,
@@ -180,7 +196,7 @@ void ListenThread() {
             PIPE_UNLIMITED_INSTANCES,
             sizeof(PipePacket) * 4,
             sizeof(PipePacket) * 4,
-            0, nullptr);
+            0, sd ? &sa : nullptr);
         if (pipe == INVALID_HANDLE_VALUE) {
             dbglog::Writef("pipe: CreateNamedPipe failed gle=%lu", GetLastError());
             Sleep(500);
@@ -198,6 +214,7 @@ void ListenThread() {
         cs->engine = g_engine;
         std::thread(ConnectionThread, cs).detach();
     }
+    if (sd) LocalFree(sd);
 }
 
 } // namespace

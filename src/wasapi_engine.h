@@ -170,6 +170,15 @@ public:
     // (e.g. toggling Spatial Sound) so the audio loop reopens all streams.
     void RequestStreamsReopen() { m_streamsDirty.store(true); }
 
+    // ---- Auto strip management (device hot-plug) ----
+    // A background watcher keeps strips in sync with the endpoints Windows
+    // exposes: a connected device gains strips for every stereo pair not
+    // already covered; a removed device has its strips deleted. Strips the
+    // user added that duplicate an existing pair (layering) are untouched.
+    void PopulateAllEndpoints();   // one-shot: add strips for every free pair (IN + OUT)
+    void SetAutoStrips(bool on) { m_autoStrips.store(on, std::memory_order_relaxed); }
+    bool AutoStrips() const { return m_autoStrips.load(std::memory_order_relaxed); }
+
     // ASIO bridge (driver streaming thread <-> WASAPI engine thread), interleaved stereo L,R
     void PushAsioInputFrames(int inputCh, const float* stereo, size_t frames);   // producer: engine capture loop
     size_t PopAsioInputFrames(int inputCh, float* dst, size_t frames);           // consumer: ASIO driver thread
@@ -193,6 +202,14 @@ private:
     std::atomic<float> m_masterGain{0.8f};
     std::atomic<bool> m_masterMuted{false};
     std::thread m_audioThread;
+
+    // Auto strip management (hot-plug watcher)
+    std::atomic<bool> m_autoStrips{true};
+    std::atomic<bool> m_watcherRun{false};
+    std::thread m_watcherThread;
+    bool PairCovered(bool isInput, int devIdx, int pair) const;
+    int  AddFreePairsForDevices(bool isInput);
+    void DeviceWatcherLoop();
 
     // Windows default-device volume sync (bound/unbound on the audio thread only)
     void* m_epVol = nullptr;        // IAudioEndpointVolume*
