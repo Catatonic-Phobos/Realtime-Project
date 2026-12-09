@@ -24,6 +24,10 @@ if not defined NSIS_EXE (
 
 if not exist dist mkdir dist
 
+rem Sign the app binaries before they are packed (optional, see sign.bat).
+call "installer\sign.bat" "build\Release\PatchbayTray.exe"
+call "installer\sign.bat" "build\Release\AsioMixer6Ch.dll"
+
 rem VC++ Redistributable is not stored in git (*.exe is ignored); fetch the
 rem official package when missing so a fresh clone can build the installer.
 if not exist "installer\vc_redist.x64.exe" (
@@ -33,5 +37,10 @@ if not exist "installer\vc_redist.x64.exe" (
 
 echo [installer] Compiling with %NSIS_EXE% ...
 "%NSIS_EXE%" "installer\patchbay.nsi" || exit /b 1
+
+rem Optional Authenticode signing (installer\sign.bat; no-op when the
+rem SIGN_CERT_SHA1 / SIGN_PFX env vars are not set).
+call "installer\sign.bat" "dist\Patchbay-Setup-1.3.1.exe"
+
 echo [installer] OK: dist\Patchbay-Setup-1.3.1.exe
 endlocal
