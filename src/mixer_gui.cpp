@@ -1563,6 +1563,7 @@ static bool LoadRoutesFromFile(WasapiEngine* engine, const wchar_t* filePath) {
                     const auto& list = (idx == engine->ReturnIndex()) ? outputs : inputs;
                     int byId = findIdxById(list, devId);
                     if (byId >= 0) ch.inputDeviceIndex = byId;
+                    else { ch.inputDeviceIndex = -1; dbglog::Writef("LoadRoutesFromFile: v2 IN %d id %ls not found -> None", idx, devId.c_str()); }
                 }
             } else if (type == L"OUT" && idx >= 0 && idx < engine->NumOutputs()) {
                 auto& ch = engine->GetOutputChannel(idx);
@@ -1578,6 +1579,7 @@ static bool LoadRoutesFromFile(WasapiEngine* engine, const wchar_t* filePath) {
                 if (iss >> devId && !devId.empty()) {
                     int byId = findIdxById(outputs, devId);
                     if (byId >= 0) ch.outputDeviceIndex = byId;
+                    else { ch.outputDeviceIndex = -1; dbglog::Writef("LoadRoutesFromFile: v2 OUT %d id %ls not found -> None", idx, devId.c_str()); }
                 }
             } else if (type == L"MASTER") {
                 float mg = 0.8f; int mm = 0;
@@ -1640,7 +1642,11 @@ static bool LoadRoutesFromFile(WasapiEngine* engine, const wchar_t* filePath) {
                     dbglog::Writef("LoadRoutesFromFile: IN %d index %d -> %d (device id match)", idx, ch.inputDeviceIndex, byId);
                     ch.inputDeviceIndex = byId;
                 } else if (byId < 0) {
-                    dbglog::Writef("LoadRoutesFromFile: IN %d device id not found (%ls), keeping index %d", idx, devId.c_str(), ch.inputDeviceIndex);
+                    // Endpoint no longer exists (unplugged / simulated device
+                    // removed): None instead of a stale index that would bind
+                    // the strip to whatever now occupies that slot.
+                    dbglog::Writef("LoadRoutesFromFile: IN %d device id not found (%ls) -> None", idx, devId.c_str());
+                    ch.inputDeviceIndex = -1;
                 }
             }
         } else if (type == L"OUT" && idx >= 0 && idx < engine->NumOutputs()) {

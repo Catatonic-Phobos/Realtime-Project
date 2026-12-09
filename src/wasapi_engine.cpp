@@ -237,11 +237,33 @@ static void EnumerateEndpoints(EDataFlow dataFlow, bool isInput, std::vector<Aud
     }
 }
 
+// Simulation hook for demos/tests: while the marker file exists, a fake
+// "Simulated 18i8" (18-in / 8-out) shows up as a regular endpoint pair so
+// the hot-plug auto strips can be exercised without hardware. Deleting the
+// file makes the watcher prune its strips. Strips bound to the fake ID
+// never open a stream (GetDevice fails once, silently).
+static void AppendSimulatedDevices(std::vector<AudioDeviceInfo>& ins,
+                                   std::vector<AudioDeviceInfo>& outs) {
+    wchar_t appData[MAX_PATH] = {0};
+    if (GetEnvironmentVariableW(L"APPDATA", appData, MAX_PATH) == 0) return;
+    const std::wstring marker = std::wstring(appData) + L"\\Patchbay\\simulate_device";
+    if (GetFileAttributesW(marker.c_str()) == INVALID_FILE_ATTRIBUTES) return;
+    AudioDeviceInfo fin;
+    fin.id = L"SIM-IN-18I8"; fin.name = L"Simulated 18i8 (Test)";
+    fin.isInput = true; fin.channels = 18;
+    ins.push_back(fin);
+    AudioDeviceInfo fout;
+    fout.id = L"SIM-OUT-18I8"; fout.name = L"Simulated 18i8 Out (Test)";
+    fout.isInput = false; fout.channels = 8;
+    outs.push_back(fout);
+}
+
 void WasapiEngine::RefreshDevices() {
     // Build outside the lock: enumeration does COM calls on this thread
     std::vector<AudioDeviceInfo> inputs, outputs;
     EnumerateEndpoints(eCapture, true, inputs);
     EnumerateEndpoints(eRender, false, outputs);
+    AppendSimulatedDevices(inputs, outputs);
     std::vector<int> deadIn, deadOut;
     {
         std::lock_guard<std::mutex> lk(m_devicesMutex);
@@ -418,6 +440,7 @@ void WasapiEngine::DeviceWatcherLoop() {
         std::vector<AudioDeviceInfo> ins, outs;
         EnumerateEndpoints(eCapture, true, ins);
         EnumerateEndpoints(eRender, false, outs);
+        AppendSimulatedDevices(ins, outs);
         std::vector<std::wstring> nowIn, nowOut;
         for (const auto& d : ins) nowIn.push_back(d.id);
         for (const auto& d : outs) nowOut.push_back(d.id);
