@@ -48,6 +48,82 @@ RECT GroupBox(const Strip* strips, int first, int count, float s) {
     return box;
 }
 
+// One row per cable arriving at an OUT strip
+struct RouteRow {
+    int in, out;
+    RECT row, mode, add, remove;
+};
+
+std::vector<RouteRow> RouteRows(const MidiEngine& midi, const Strip strips[kStrips], float s) {
+    std::vector<RouteRow> rows;
+    for (int out = 0; out < kOut; ++out) {
+        const Strip& st = strips[kIn + out];
+        int count = 0;
+        for (int in = 0; in < kIn; ++in) count += midi.IsRouted(in, out);
+        if (!count) continue;
+        // Stacked on top of MUTE, growing upwards as cables are added
+        const int top = st.jack.y + (int)(17 * s);
+        const int bottom = st.muteBtn.top - (int)(4 * s);
+        const int rowH = std::min((int)(22 * s), (bottom - top) / count);
+        const int left = st.panel.left + (int)(5 * s);
+        const int right = st.panel.right - (int)(5 * s);
+        int y = bottom - rowH * count;
+        for (int in = 0; in < kIn; ++in) {
+            if (!midi.IsRouted(in, out)) continue;
+            RouteRow r = { in, out };
+            const int b = y + rowH - 2;
+            const int btn = (int)(18 * s);
+            const int modeL = left + (int)(40 * s);
+            const bool filtered = midi.IsRouteFiltered(in, out);
+            r.row = { left, y, right, b };
+            r.mode = { modeL, y, right, b };  // toggles MIDI ALL / channel list
+            if (filtered) {
+                r.remove = { right - btn, y, right, b };
+                r.add = { r.remove.left - btn - 2, y, r.remove.left - 2, b };
+                r.mode.right = r.add.left - 2;
+            }
+            rows.push_back(r);
+            y += rowH;
+        }
+    }
+    return rows;
+}
+
+// "1-4, 10"
+std::wstring ChannelText(uint16_t mask) {
+    std::wstring text;
+    for (int c = 0; c < 16; ++c) {
+        if (!(mask & (1u << c))) continue;
+        int last = c;
+        while (last < 15 && (mask & (1u << (last + 1)))) ++last;
+        if (!text.empty()) text += L", ";
+        text += std::to_wstring(c + 1);
+        if (last > c) text += (last == c + 1 ? L", " : L"-") + std::to_wstring(last + 1);
+        c = last;
+    }
+    return text.empty() ? std::wstring(L"-") : text;
+}
+
+// "+" lists the channels the cable does not pass yet, "-" the ones it does
+void ShowChannelMenu(HWND hwnd, MidiEngine& midi, int in, int out, bool adding, POINT screenPt) {
+    SyncMenuThemeColors();
+    const uint16_t mask = midi.GetRouteChannels(in, out);
+    g_menuItems.clear();
+    HMENU menu = CreatePopupMenu();
+    for (int c = 0; c < 16; ++c) {
+        if (((mask >> c) & 1) == (adding ? 1 : 0)) continue;
+        g_menuItems.push_back({ L"CH " + std::to_wstring(c + 1), false, false, false });
+        AppendMenuW(menu, MF_OWNERDRAW, (UINT_PTR)(c + 1), (LPCWSTR)(intptr_t)(g_menuItems.size() - 1));
+    }
+    if (!g_menuItems.empty()) {
+        const int cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN,
+                                       screenPt.x, screenPt.y, 0, hwnd, nullptr);
+        if (cmd >= 1 && cmd <= 16) midi.SetRouteChannels(in, out, uint16_t(mask ^ (1u << (cmd - 1))));
+    }
+    DestroyMenu(menu);
+    g_menuItems.clear();
+}
+
 std::wstring NetLabel(const MidiEngine& midi, int netPort) {
     std::wstring label = L"RTP-MIDI " + std::to_wstring(midi.GetNetworkPort(netPort));
     if (midi.GetNetworkState(netPort) == MidiEngine::NetState::PortBusy) label += L" (UDP busy)";
@@ -128,6 +204,10 @@ DWORD GetDword(HKEY key, const wchar_t* name) {
     return v;
 }
 
+std::wstring FilterName(int in, int out) {
+    return L"Filter" + std::to_wstring(in + 1) + L"_" + std::to_wstring(out + 1);
+}
+
 } // namespace
 
 void SaveMidiState(const MidiEngine& midi) {
@@ -142,8 +222,11 @@ void SaveMidiState(const MidiEngine& midi) {
         else if (src.type == MidiEngine::SourceType::Device) v = L"dev:" + src.device;
         PutString(key, L"In" + std::to_wstring(i + 1), v);
         if (midi.IsInputMuted(i)) inMute |= 1u << i;
-        for (int o = 0; o < kOut; ++o)
+        for (int o = 0; o < kOut; ++o) {
             if (midi.IsRouted(i, o)) routes |= 1u << (i * kOut + o);
+            PutDword(key, FilterName(i, o).c_str(),
+                     midi.GetRouteChannels(i, o) | (midi.IsRouteFiltered(i, o) ? 0x10000u : 0u));
+        }
     }
     for (int o = 0; o < kOut; ++o) {
         PutString(key, L"Out" + std::to_wstring(o + 1), midi.GetOutputDevice(o));
@@ -177,7 +260,12 @@ void LoadMidiState(MidiEngine& midi) {
     }
     for (int i = 0; i < kIn; ++i) {
         midi.SetInputMuted(i, (inMute >> i) & 1);
-        for (int o = 0; o < kOut; ++o) midi.SetRoute(i, o, (routes >> (i * kOut + o)) & 1);
+        for (int o = 0; o < kOut; ++o) {
+            const DWORD filter = GetDword(key, FilterName(i, o).c_str()); // 0 = MIDI ALL
+            midi.SetRouteChannels(i, o, uint16_t(filter));
+            midi.SetRouteFiltered(i, o, (filter & 0x10000u) != 0);
+            midi.SetRoute(i, o, (routes >> (i * kOut + o)) & 1);
+        }
     }
     RegCloseKey(key);
 }
@@ -241,11 +329,47 @@ void DrawMidiPanel(Graphics& g, const RECT& area, float s, MidiEngine& midi,
         for (int out = 0; out < kOut; ++out)
             if (midi.IsRouted(in, out))
                 DrawCable(g, strips[in].jack, strips[kIn + out].jack, base[in]);
+
+    for (const RouteRow& r : RouteRows(midi, strips, s)) {
+        const int radius = std::max(2, (int)(4 * s));
+        SolidBrush rowFill(Color(255, 24, 27, 32));
+        SolidBrush btnFill(Color(255, 55, 60, 68));
+        Pen cablePen(base[r.in], 1.2f);
+        DrawRoundRect(g, r.row, radius, &rowFill, &cablePen);
+        RECT name = { r.row.left, r.row.top, r.mode.left, r.row.bottom };
+        DrawStringFit(g, L"IN " + std::to_wstring(r.in + 1), *fonts.body, name, textWhite, (int)(2 * s));
+        DrawRoundRect(g, r.mode, radius, &btnFill, nullptr);
+        if (!midi.IsRouteFiltered(r.in, r.out)) {
+            DrawStringFit(g, L"MIDI ALL", *fonts.btn, r.mode, textWhite, (int)(2 * s));
+            continue;
+        }
+        DrawStringFit(g, L"CH " + ChannelText(midi.GetRouteChannels(r.in, r.out)), *fonts.body, r.mode,
+                      textWhite, 1);
+        DrawRoundRect(g, r.add, radius, &btnFill, nullptr);
+        DrawStringFit(g, L"+", *fonts.btn, r.add, textWhite, 1);
+        DrawRoundRect(g, r.remove, radius, &btnFill, nullptr);
+        DrawStringFit(g, L"\x2212", *fonts.btn, r.remove, textWhite, 1);
+    }
 }
 
 void MidiPanelClick(HWND hwnd, POINT pt, const RECT& area, float s, MidiEngine& midi) {
     Strip strips[kStrips];
     Layout(area, s, strips);
+    for (const RouteRow& r : RouteRows(midi, strips, s)) {
+        if (!PtInRect(&r.row, pt)) continue;
+        const bool filtered = midi.IsRouteFiltered(r.in, r.out);
+        if (PtInRect(&r.mode, pt)) {
+            // Leaving MIDI ALL with an empty list starts at channel 1
+            if (!filtered && !midi.GetRouteChannels(r.in, r.out)) midi.SetRouteChannels(r.in, r.out, 1);
+            midi.SetRouteFiltered(r.in, r.out, !filtered);
+        } else if (filtered && (PtInRect(&r.add, pt) || PtInRect(&r.remove, pt))) {
+            const bool adding = PtInRect(&r.add, pt) != FALSE;
+            POINT screenPt = { adding ? r.add.left : r.remove.left, r.row.bottom };
+            ClientToScreen(hwnd, &screenPt);
+            ShowChannelMenu(hwnd, midi, r.in, r.out, adding, screenPt);
+        }
+        return;
+    }
     for (int i = 0; i < kStrips; ++i) {
         const bool isInput = i < kIn;
         const int idx = isInput ? i : i - kIn;

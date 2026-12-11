@@ -136,6 +136,30 @@ static void SessionTests() {
         CHECK(got.size() == 10);
     }
 
+    // Channel filter, per cable (no MIDI device needed: the OUT activity tick
+    // tells whether the message was let through)
+    auto send = [&](const Bytes& cmd) {
+        Bytes sec = { uint8_t(cmd.size()) };
+        sec.insert(sec.end(), cmd.begin(), cmd.end());
+        const Bytes p = Packet(sec);
+        sendto(s, (const char*)p.data(), (int)p.size(), 0, (const sockaddr*)&to, sizeof(to));
+        Sleep(100);
+    };
+    e.SetRoute(0, 0, true);
+    e.SetRoute(0, 1, true);
+    e.SetRouteChannels(0, 0, 1u << 9);   // OUT 1 takes channel 10 only
+    e.SetRouteFiltered(0, 0, true);
+    CHECK(e.IsRouteFiltered(0, 0) && e.GetRouteChannels(0, 0) == (1u << 9));
+    send({ 0x90, 60, 100 });             // channel 1
+    CHECK(e.OutputActivityTick(0) == 0);
+    CHECK(e.OutputActivityTick(1) != 0); // the other cable is MIDI ALL
+    send({ 0x99, 36, 100 });             // channel 10
+    const uint64_t onTen = e.OutputActivityTick(0);
+    CHECK(onTen != 0);
+    Sleep(50);
+    send({ 0xF2, 0, 0 });                // system messages always pass
+    CHECK(e.OutputActivityTick(0) > onTen);
+
     // A second host on the same ports must report them busy
     MidiEngine other;
     other.SetNetworkPort(0, kPort);

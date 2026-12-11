@@ -1,5 +1,5 @@
-Patchb@y (Realtime Project) 1.4.8
-=================================
+Patchb@y (Realtime Project) 1.5.0 beta
+======================================
 
 REALTIMEProject: AUDIO and MIDI in one window
 ---------------------------------------------
@@ -8,6 +8,9 @@ REALTIMEProject: AUDIO and MIDI in one window
   or local MIDI ports. Click an IN jack, then an OUT jack, to patch a cable.
 - loopMIDI provides the virtual ports your DAW listens to. Create them in the
   loopMIDI window, then pick them in the MIDI OUT strips.
+- Each MIDI OUT lists the cables arriving at it. Click MIDI ALL to switch a
+  cable to a channel list, then + / - to choose which of the 16 channels it
+  passes. Clock, start/stop and SysEx always pass.
 - The MIDI patch is saved automatically.
 - Replaces the standalone MIDIb@y.
 

@@ -58,6 +58,13 @@ public:
 
     bool IsRouted(int in, int out) const;
     void SetRoute(int in, int out, bool on);
+    // Channel filter of one cable. Unfiltered (the default) is MIDI ALL; a
+    // filtered cable passes only the channels in the mask (bit 0 = channel 1).
+    // System messages (clock, start/stop, SysEx) always pass.
+    bool IsRouteFiltered(int in, int out) const;
+    void SetRouteFiltered(int in, int out, bool filtered);
+    uint16_t GetRouteChannels(int in, int out) const;
+    void SetRouteChannels(int in, int out, uint16_t mask);
     bool IsInputMuted(int ch) const;
     void SetInputMuted(int ch, bool muted);
     bool IsOutputMuted(int ch) const;
@@ -82,7 +89,8 @@ private:
     void DeviceThread();
     void RouteFromInput(int in, const uint8_t* data, size_t len);
     void SendToOutput(int out, const uint8_t* data, size_t len);
-    void AllNotesOff(int out);
+    void AllNotesOff(int out, uint16_t channels = 0xFFFF);
+    void SetFilter(int in, int out, uint32_t filter);
     void RequestDeviceSync();
 
     mutable std::mutex m_cfgMutex;   // source / device names
@@ -92,6 +100,9 @@ private:
     // Lock-free routing state (read by the MIDI threads)
     std::array<std::atomic<int>, NUM_INPUTS> m_inNet;        // net port or -1
     std::array<std::array<std::atomic<bool>, NUM_OUTPUTS>, NUM_INPUTS> m_routes{};
+    // Low 16 bits: channel mask; kFiltered set: the mask applies
+    static constexpr uint32_t kFiltered = 0x10000;
+    std::array<std::array<std::atomic<uint32_t>, NUM_OUTPUTS>, NUM_INPUTS> m_filter{};
     std::array<std::atomic<bool>, NUM_INPUTS> m_inMuted{};
     std::array<std::atomic<bool>, NUM_OUTPUTS> m_outMuted{};
     // Outputs an IN strip must never feed because they are the same local port

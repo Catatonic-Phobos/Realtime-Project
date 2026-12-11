@@ -274,6 +274,34 @@ void MidiEngine::SetRoute(int in, int out, bool on) {
     if (m_routes[in][out].exchange(on) && !on) AllNotesOff(out);
 }
 
+bool MidiEngine::IsRouteFiltered(int in, int out) const {
+    if (in < 0 || in >= NUM_INPUTS || out < 0 || out >= NUM_OUTPUTS) return false;
+    return (m_filter[in][out].load() & kFiltered) != 0;
+}
+
+uint16_t MidiEngine::GetRouteChannels(int in, int out) const {
+    if (in < 0 || in >= NUM_INPUTS || out < 0 || out >= NUM_OUTPUTS) return 0;
+    return uint16_t(m_filter[in][out].load());
+}
+
+void MidiEngine::SetRouteFiltered(int in, int out, bool filtered) {
+    SetFilter(in, out, GetRouteChannels(in, out) | (filtered ? kFiltered : 0));
+}
+
+void MidiEngine::SetRouteChannels(int in, int out, uint16_t mask) {
+    SetFilter(in, out, mask | (IsRouteFiltered(in, out) ? kFiltered : 0));
+}
+
+// Channels that stop passing get All Notes Off: their note-offs would be
+// filtered out from now on.
+void MidiEngine::SetFilter(int in, int out, uint32_t filter) {
+    if (in < 0 || in >= NUM_INPUTS || out < 0 || out >= NUM_OUTPUTS) return;
+    auto passing = [](uint32_t f) { return uint16_t((f & kFiltered) ? f : 0xFFFF); };
+    const uint16_t before = passing(m_filter[in][out].exchange(filter));
+    const uint16_t cut = uint16_t(before & ~passing(filter));
+    if (cut && m_routes[in][out].load()) AllNotesOff(out, cut);
+}
+
 bool MidiEngine::IsInputMuted(int ch) const {
     return ch >= 0 && ch < NUM_INPUTS && m_inMuted[ch].load();
 }
@@ -333,6 +361,9 @@ void MidiEngine::RouteFromInput(int in, const uint8_t* data, size_t len) {
     const unsigned blocked = m_feedbackMask[in].load();
     for (int o = 0; o < NUM_OUTPUTS; ++o) {
         if (!m_routes[in][o].load() || m_outMuted[o].load() || (blocked & (1u << o))) continue;
+        const uint32_t filter = m_filter[in][o].load();
+        const bool channelMsg = data[0] < 0xF0;
+        if (channelMsg && (filter & kFiltered) && !(filter & (1u << (data[0] & 0x0F)))) continue;
         SendToOutput(o, data, len);
         if (!clockOnly) m_outTick[o].store(now);
     }
@@ -363,11 +394,12 @@ void MidiEngine::SendToOutput(int out, const uint8_t* data, size_t len) {
 
 // Sustain off + All Notes Off on every channel: used whenever a path to an
 // output is cut, so nothing stays ringing.
-void MidiEngine::AllNotesOff(int out) {
+void MidiEngine::AllNotesOff(int out, uint16_t channels) {
     std::lock_guard<std::mutex> lk(m_dev->outMutex);
     HMIDIOUT h = m_dev->out[out];
     if (!h) return;
     for (DWORD ch = 0; ch < 16; ++ch) {
+        if (!(channels & (1u << ch))) continue;
         midiOutShortMsg(h, (0xB0 | ch) | (64u << 8));
         midiOutShortMsg(h, (0xB0 | ch) | (123u << 8));
     }

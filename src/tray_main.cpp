@@ -44,8 +44,8 @@ void ShowTrayBalloon(const wchar_t* title, const wchar_t* body) {
     nid.uFlags = NIF_INFO;
     nid.dwInfoFlags = NIIF_INFO;
     nid.uTimeout = 15000;
-    wcscpy_s(nid.szInfoTitle, title);
-    wcscpy_s(nid.szInfo, body);
+    wcsncpy_s(nid.szInfoTitle, title, _TRUNCATE); // never die on a long text
+    wcsncpy_s(nid.szInfo, body, _TRUNCATE);
     Shell_NotifyIconW(NIM_MODIFY, &nid);
 }
 

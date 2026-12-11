@@ -128,6 +128,11 @@ inline const wchar_t* const kStrings[T_StringCount][kLangCount] = {
     { L"Check for updates", L"Verificar atualizações", L"Buscar actualizaciones",
       L"Rechercher les mises à jour", L"Nach Updates suchen", L"Проверить обновления",
       L"检查更新", L"アップデートを確認", L"التحقق من التحديثات", L"अपडेट के लिए जांचें" },
+    // T_TrayInstall (printf: version %d.%d.%d)
+    { L"Install update v%d.%d.%d", L"Instalar atualização v%d.%d.%d", L"Instalar actualización v%d.%d.%d",
+      L"Installer la mise à jour v%d.%d.%d", L"Update v%d.%d.%d installieren", L"Установить обновление v%d.%d.%d",
+      L"安装更新 v%d.%d.%d", L"アップデート v%d.%d.%d をインストール", L"تثبيت التحديث v%d.%d.%d",
+      L"अपडेट v%d.%d.%d इंस्टॉल करें" },
     // T_TrayExit
     { L"Exit", L"Sair", L"Salir", L"Quitter",
       L"Beenden", L"Выход", L"退出", L"終了",
@@ -138,11 +143,6 @@ inline const wchar_t* const kStrings[T_StringCount][kLangCount] = {
       L"Patchb@y - Update empfohlen", L"Patchb@y - рекомендуется обновление",
       L"Patchb@y - 建议更新", L"Patchb@y - アップデート推奨",
       L"Patchb@y - يوصى بالتحديث", L"Patchb@y - अपडेट अनुशंसित" },
-    // T_TrayInstall (printf: version %d.%d.%d)
-    { L"Install update v%d.%d.%d", L"Instalar atualização v%d.%d.%d", L"Instalar actualización v%d.%d.%d",
-      L"Installer la mise à jour v%d.%d.%d", L"Update v%d.%d.%d installieren", L"Установить обновление v%d.%d.%d",
-      L"安装更新 v%d.%d.%d", L"アップデート v%d.%d.%d をインストール", L"تثبيت التحديث v%d.%d.%d",
-      L"अपडेट v%d.%d.%d इंस्टॉल करें" },
     // T_BalloonDownloading (printf: version %d.%d.%d)
     { L"Downloading update v%d.%d.%d...", L"Baixando atualização v%d.%d.%d...",
       L"Descargando actualización v%d.%d.%d...", L"Téléchargement de la mise à jour v%d.%d.%d...",

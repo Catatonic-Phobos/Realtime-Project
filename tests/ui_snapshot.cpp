@@ -85,12 +85,18 @@ int wmain(int argc, wchar_t** argv) {
     midi.SetRoute(0, 0, true);
     midi.SetRoute(1, 1, true);
     midi.SetInputMuted(2, true);
+    midi.SetRoute(1, 0, true);
+    midi.SetRouteChannels(0, 0, (1u << 0) | (1u << 9));
+    midi.SetRouteFiltered(0, 0, true);
+    for (int i = 0; i < 6; ++i) midi.SetRoute(i, 2, true);
+    midi.SetRouteChannels(5, 2, 0x5555);
+    midi.SetRouteFiltered(5, 2, true);
     SetMixerMidiEngine(&midi);
     g_menuHover = -1;
     g_selectedInputForPatch = -1;
     const struct { const wchar_t* name; bool audio, mid; int skin, w, h; } views[] = {
         { L"both", true, true, 0, 1400, 800 }, { L"both_small", true, true, 1, 1130, 540 },
-        { L"midi", false, true, 0, 1400, 700 }, { L"audio", true, false, 0, 1400, 700 },
+        { L"midi", false, true, 0, 1400, 700 }, { L"hd", true, true, 0, 1920, 1010 }, { L"audio", true, false, 0, 1400, 700 },
     };
     for (const auto& v : views) {
         g_showAudio = v.audio; g_showMidi = v.mid; g_skin = v.skin;
