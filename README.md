@@ -32,7 +32,7 @@ Depois de instalado, o Patchb@y fica na bandeja do Windows e inicia junto com o 
 
 Options > Preferences > Audio > Device > ASIO > **Patchb@y**.
 
-## Compilar
+## Compilar (Usuários avançados) - NÃO NECESSÁRIO.
 
 Requer Visual Studio com C++ e CMake. O instalador requer também o NSIS 3.
 
