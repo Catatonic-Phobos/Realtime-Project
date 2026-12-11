@@ -1832,7 +1832,7 @@ void ShowMixerWindow(HWND parent, WasapiEngine* engine) {
             if (!existing) Sleep(20);
         }
         if (existing) {
-            ShowWindow(existing, SW_RESTORE);
+            if (IsIconic(existing)) ShowWindow(existing, SW_RESTORE); // keeps it maximized
             SetForegroundWindow(existing);
         }
         return;
@@ -1855,7 +1855,7 @@ void ShowMixerWindow(HWND parent, WasapiEngine* engine) {
 
     HWND hwnd = CreateWindowExW(
         0, className, L"REALTIMEProject - Patchb@y",
-        WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+        WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_MAXIMIZE, // always opens full screen
         CW_USEDEFAULT, CW_USEDEFAULT, 1500, 620,
         parent, nullptr, wc.hInstance, nullptr
     );

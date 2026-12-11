@@ -1,4 +1,4 @@
-Patchb@y (Realtime Project) 1.4.6
+Patchb@y (Realtime Project) 1.4.7
 =================================
 
 REALTIMEProject: AUDIO and MIDI in one window
