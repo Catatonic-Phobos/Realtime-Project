@@ -1,5 +1,7 @@
 #define NOMINMAX
 #include "mixer_gui.h"
+#include "ui_common.h"
+#include "midi_panel.h"
 #include "debug_log.h"
 #include "update_check.h"
 #include "version.h"
@@ -31,78 +33,6 @@ static int g_draggingFaderSide = 0;   // 0 = L, 1 = R
 static int g_selectedInputForPatch = -1; // 0..5 when user clicks an IN jack
 static int g_hoverDeviceStrip = -1;  // strip whose device button is hovered; full name shows in the header
 static bool g_trackMouseLeave = false;
-
-// ---- Skin (persisted in HKCU\Software\Patchbay) ----
-// One switch drives both the palette and the bat caps: 0 = Default, 1 = Ratpajama.
-enum SkinId { SKIN_CLASSIC = 0, SKIN_RATPAJAMA = 1 };
-static int g_skin = SKIN_CLASSIC;
-
-// Swappable colors: everything the Ratpajama theme recolors lives here.
-struct ThemePalette {
-    Color accent;            // header bar/line, RETURN+MASTER borders, menu dot
-    Color panelTint;         // RETURN/MASTER panel background
-    Color masterBadge;       // MASTER badge fill
-    Color masterBadgeBorder;
-    Color cableReturn;       // RETURN strip cable
-    Color cableIn6;          // IN 6 cable (purple in the default theme)
-    Color outBtnBorder;      // OUT device button border (orange in default)
-    Color monoActive;        // MONO toggle active fill (orange in default)
-    Color dawFill;           // DAW button fill (gold-orange in default)
-    Color cableIn2;          // IN 2 cable (orange in default)
-};
-
-static ThemePalette CurrentPalette() {
-    if (g_skin == SKIN_RATPAJAMA) {
-        // Red replaces purple; heliotrope (DF73FF) with transparency replaces orange.
-        return {
-            Color(255, 232, 58, 58),
-            Color(255, 86, 28, 34),
-            Color(255, 128, 32, 40),
-            Color(255, 245, 120, 130),
-            Color(255, 255, 92, 110),
-            Color(255, 200, 40, 60),
-            Color(200, 223, 115, 255),
-            Color(170, 223, 115, 255),
-            Color(150, 223, 115, 255),
-            Color(190, 223, 115, 255),
-        };
-    }
-    return {
-        Color(255, 155, 81, 224),
-        Color(255, 62, 34, 82),
-        Color(255, 95, 45, 130),
-        Color(255, 190, 130, 245),
-        Color(255, 185, 95, 255),
-        Color(255, 155, 81, 224),
-        Color(255, 210, 110, 70),
-        Color(255, 230, 150, 40),
-        Color(255, 220, 170, 40),
-        Color(255, 242, 153, 74),
-    };
-}
-
-static void LoadUiPrefs() {
-    LoadLangPref();
-    HKEY k;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Patchbay", 0, KEY_READ, &k) == ERROR_SUCCESS) {
-        DWORD v = 0, cb = sizeof(v);
-        if (RegQueryValueExW(k, L"Skin", nullptr, nullptr, (LPBYTE)&v, &cb) == ERROR_SUCCESS && v <= 1)
-            g_skin = (int)v;
-        else if (RegQueryValueExW(k, L"Theme", nullptr, nullptr, (LPBYTE)&v, &cb) == ERROR_SUCCESS && v <= 1)
-            g_skin = (int)v; // pre-1.2 key: Theme and Skin used to be separate toggles
-        RegCloseKey(k);
-    }
-}
-
-static void SaveUiPref(const wchar_t* name, int value) {
-    HKEY k;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Patchbay", 0, nullptr,
-                        0, KEY_SET_VALUE, nullptr, &k, nullptr) == ERROR_SUCCESS) {
-        DWORD v = (DWORD)value;
-        RegSetValueExW(k, name, 0, REG_DWORD, (const BYTE*)&v, sizeof(v));
-        RegCloseKey(k);
-    }
-}
 
 // ---- Top menu bar (File / Settings / Theme / Skin / Help) ----
 constexpr int kMenuBarCount = 4;
@@ -136,6 +66,29 @@ static RECT g_addInBtn = {}, g_remInBtn = {}, g_addOutBtn = {}, g_remOutBtn = {}
 // 0 none, 1 in+, 2 in-, 3 out+, 4 out-
 static int g_hoverAddBtn = 0;
 
+// ---- Panels: AUDIO and MIDI (persisted in HKCU\Software\Patchbay) ----
+// Without a MIDI engine (preview, tests) the window is the plain audio mixer.
+static MidiEngine* g_midi = nullptr;
+static bool g_showAudio = true;
+static bool g_showMidi = false;
+static RECT g_viewAudioBtn = {}, g_viewMidiBtn = {};
+
+static bool AudioVisible() { return !g_midi || g_showAudio; }
+static bool MidiVisible()  { return g_midi && g_showMidi; }
+
+static void LoadViewPrefs() {
+    HKEY k;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Patchbay", 0, KEY_READ, &k) != ERROR_SUCCESS) return;
+    DWORD v = 0, cb = sizeof(v);
+    if (RegQueryValueExW(k, L"ShowAudio", nullptr, nullptr, (LPBYTE)&v, &cb) == ERROR_SUCCESS) g_showAudio = v != 0;
+    cb = sizeof(v);
+    if (RegQueryValueExW(k, L"ShowMidi", nullptr, nullptr, (LPBYTE)&v, &cb) == ERROR_SUCCESS) g_showMidi = v != 0;
+    RegCloseKey(k);
+    if (!g_showAudio && !g_showMidi) g_showAudio = true;
+}
+
+void SetMixerMidiEngine(MidiEngine* midi) { g_midi = midi; }
+
 struct StripLayout {
     RECT panel;
     RECT deviceBtn;
@@ -156,6 +109,7 @@ constexpr int kMaxGuiStrips = WasapiEngine::MAX_INPUTS + WasapiEngine::MAX_OUTPU
 struct HeaderMetrics {
     float scale;  // element scale derived from strip width
     int height;   // header band height in px
+    int audioTop; // where the mixer starts (below the MIDI panel, if both are on)
 };
 
 // 1.0 at ~1500px wide windows; clamped so text and controls never become
@@ -169,12 +123,27 @@ static HeaderMetrics ComputeHeader(const RECT& rc) {
     HeaderMetrics hm;
     hm.scale = ElementScale(rc.right - rc.left);
     hm.height = std::clamp((int)(66 * hm.scale), 58, 78);
+    hm.audioTop = hm.height;
+    if (MidiVisible() && AudioVisible())
+        hm.audioTop += ((rc.bottom - rc.top) - hm.height) * 35 / 100;
     return hm;
+}
+
+static RECT MidiArea(const RECT& rc, const HeaderMetrics& hm) {
+    return { 0, hm.height, rc.right, AudioVisible() ? hm.audioTop : rc.bottom };
 }
 
 static void ComputeLayout(const RECT& rc, const HeaderMetrics& hm, StripLayout outStrips[kMaxGuiStrips]) {
     int width = rc.right - rc.left;
     int height = rc.bottom - rc.top;
+    if (!AudioVisible()) {
+        // Hidden mixer: nothing may be hit by the mouse
+        for (int i = 0; i < kMaxGuiStrips; ++i) {
+            outStrips[i] = StripLayout{};
+            outStrips[i].jackCenter = { -1000, -1000 };
+        }
+        return;
+    }
     float s = hm.scale;
     const int numIn = IN_COUNT();
     const int numOut = OUT_COUNT();
@@ -182,7 +151,7 @@ static void ComputeLayout(const RECT& rc, const HeaderMetrics& hm, StripLayout o
     int gapBetweenGroups = (int)(30 * s);
     int marginX = (int)(20 * s);
     int stripW = (width - 2 * marginX - 2 * gapBetweenGroups) / totalStrips;
-    int stripTop = hm.height + (int)(12 * s);
+    int stripTop = hm.audioTop + (int)(12 * s);
     int stripH = height - stripTop - (int)(14 * s);
 
     for (int i = 0; i < totalStrips; ++i) {
@@ -226,28 +195,6 @@ static RECT GroupBoxRect(const StripLayout* strips, int first, int count, float 
     InflateRect(&box, (int)(10 * s), (int)(8 * s));
     return box;
 }
-
-// Fonts are costly to build at 30 FPS; keep one set alive and rebuild only
-// when the element scale changes (i.e. on resize).
-struct GuiFonts {
-    Font* title = nullptr;
-    Font* strip = nullptr;
-    Font* body = nullptr;
-    Font* btn = nullptr;
-    float scale = -1.0f;
-
-    void Ensure(float s) {
-        if (title && fabsf(s - scale) < 0.02f) return;
-        delete title; delete strip; delete body; delete btn;
-        FontFamily family(L"Segoe UI");
-        title = new Font(&family, 26.0f * s, FontStyleBold, UnitPixel);
-        strip = new Font(&family, 13.0f * s, FontStyleBold, UnitPixel);
-        body = new Font(&family, 10.0f * s, FontStyleRegular, UnitPixel);
-        btn   = new Font(&family, 11.0f * s, FontStyleBold, UnitPixel);
-        scale = s;
-    }
-};
-static GuiFonts g_fonts;
 
 // Full (untruncated) device name for a strip; empty when there is nothing to show.
 static std::wstring DeviceFullName(int stripIdx) {
@@ -306,227 +253,7 @@ static int LowestFreePairOfDevice(bool isInput, int devIdx, int skipStrip) {
     return 0;
 }
 
-// Centered text with pixel-accurate ellipsis instead of character-count cuts.
-static void DrawStringFit(Graphics& g, const std::wstring& text, const Font& font,
-                          const RECT& r, const Brush& brush, int insetX) {
-    RectF box((REAL)(r.left + insetX), (REAL)r.top,
-              (REAL)std::max(1, (int)r.right - (int)r.left - 2 * insetX), (REAL)(r.bottom - r.top));
-    StringFormat sf;
-    sf.SetAlignment(StringAlignmentCenter);
-    sf.SetLineAlignment(StringAlignmentCenter);
-    sf.SetTrimming(StringTrimmingEllipsisCharacter);
-    sf.SetFormatFlags(StringFormatFlagsNoWrap);
-    g.DrawString(text.c_str(), (INT)text.size(), &font, box, &sf, &brush);
-}
-
-// LED-block glyphs: digits for the fader dB scale (3x5) and the header logo
-// (5x7 lowercase + '@'). Width comes from strlen(rows[0]).
-struct PixelGlyph { wchar_t ch; const char* rows[7]; };
-static const PixelGlyph kPixelGlyphs[] = {
-    { L'0', { "###", "#.#", "#.#", "#.#", "###", "...", "..." } },
-    { L'1', { ".#.", "##.", ".#.", ".#.", "###", "...", "..." } },
-    { L'2', { "###", "..#", "###", "#..", "###", "...", "..." } },
-    { L'3', { "###", "..#", "###", "..#", "###", "...", "..." } },
-    { L'4', { "#.#", "#.#", "###", "..#", "..#", "...", "..." } },
-    { L'5', { "###", "#..", "###", "..#", "###", "...", "..." } },
-    { L'6', { "###", "#..", "###", "#.#", "###", "...", "..." } },
-    { L'7', { "###", "..#", "..#", "..#", "..#", "...", "..." } },
-    { L'8', { "###", "#.#", "###", "#.#", "###", "...", "..." } },
-    { L'9', { "###", "#.#", "###", "..#", "###", "...", "..." } },
-    { L'+', { "...", ".#.", "###", ".#.", "...", "...", "..." } },
-    { L'-', { "...", "...", "###", "...", "...", "...", "..." } },
-    { L'P', { "####.", "#...#", "#...#", "####.", "#....", "#....", "#...." } },
-    { L'a', { ".....", ".....", ".###.", "....#", ".####", "#...#", ".####" } },
-    { L't', { ".#...", ".#...", "####.", ".#...", ".#...", ".#...", "..##." } },
-    { L'c', { ".....", ".....", ".###.", "#....", "#....", "#....", ".###." } },
-    { L'h', { "#....", "#....", "####.", "#...#", "#...#", "#...#", "#...#" } },
-    { L'b', { "#....", "#....", "####.", "#...#", "#...#", "#...#", "####." } },
-    { L'@', { ".####.", "#....#", "#.##.#", "#.##.#", "#..#.#", ".###.#", "####.." } },
-    { L'y', { ".....", ".....", "#...#", "#...#", ".###.", "..##.", "..#.." } },
-};
-
-static const PixelGlyph* FindPixelGlyph(wchar_t ch) {
-    for (const auto& kg : kPixelGlyphs)
-        if (kg.ch == ch) return &kg;
-    return nullptr;
-}
-
-static int PixelTextWidth(const std::wstring& text, float cellF) {
-    const int cell = std::max(1, (int)std::lround(cellF));
-    const int charGap = std::max(1, cell - 1);
-    int w = 0;
-    for (wchar_t ch : text) {
-        const PixelGlyph* gl = FindPixelGlyph(ch);
-        w += ((gl ? (int)strlen(gl->rows[0]) : 2) * cell) + charGap;
-    }
-    return (w > 0) ? w - charGap : 0;
-}
-
-// cx/cy center the text; unknown chars fall back to a blank cell. With
-// baselineAlign (text) row 6 is the baseline; otherwise the ink is centered.
-//
-// PERF: painting every dot with FillRectangle costs thousands of fills per
-// frame (logo + 72 dB marks). Each (text, cell, colors) block is rasterized
-// once into a small ARGB bitmap and blitted afterwards; the result is
-// pixel-identical because the same integer rects are filled on the bitmap.
-struct PixelTextCacheEntry {
-    std::wstring text;
-    int cell = 0;
-    ARGB col = 0, accentCol = 0;
-    wchar_t accentCh = 0;
-    bool baselineAlign = false;
-    Bitmap* bmp = nullptr;
-    UINT64 used = 0;
-};
-static std::vector<PixelTextCacheEntry> g_pixelTextCache;
-static UINT64 g_pixelTextClock = 0;
-
-static void RenderPixelTextOnBitmap(Bitmap* bmp, const std::wstring& text,
-                                    int cell, ARGB colArgb, ARGB accentArgb,
-                                    wchar_t accentCh, int pad) {
-    Graphics bg(bmp);
-    SolidBrush ink{Color(colArgb)};
-    SolidBrush accent{Color(accentArgb)};
-    SolidBrush shadow(Color(140, 8, 9, 12));
-    const int charGap = std::max(1, cell - 1);
-    const int shadowOff = std::max(1, cell / 4);
-    for (int pass = 0; pass < 2; ++pass) {
-        const SolidBrush& br = (pass == 0) ? shadow : ink;
-        const int off = (pass == 0) ? shadowOff : 0;
-        int gx = pad;
-        for (wchar_t ch : text) {
-            const PixelGlyph* gl = FindPixelGlyph(ch);
-            if (gl) {
-                for (int r = 0; r < 7; ++r) {
-                    const int len = (int)strlen(gl->rows[r]);
-                    for (int c = 0; c < len; ++c) {
-                        if (gl->rows[r][c] != '#') continue;
-                        const SolidBrush& fill = (pass == 1 && accentCh && ch == accentCh) ? accent : br;
-                        bg.FillRectangle(&fill, gx + c * cell + off, pad + r * cell + off, cell, cell);
-                    }
-                }
-            }
-            gx += ((gl ? (int)strlen(gl->rows[0]) : 2) * cell) + charGap;
-        }
-    }
-}
-
-static void DrawPixelText(Graphics& g, const std::wstring& text, int cx, int cy,
-                          float cellF, const Color& col,
-                          const Color& accentCol = Color(), wchar_t accentCh = 0,
-                          bool baselineAlign = false) {
-    if (text.empty()) return;
-    const int cell = std::max(1, (int)std::lround(cellF));
-    int inkTop = 0, inkBot = 6;
-    if (!baselineAlign) {
-        inkTop = 7; inkBot = -1;
-        for (wchar_t ch : text) {
-            const PixelGlyph* gl = FindPixelGlyph(ch);
-            if (!gl) continue;
-            for (int r = 0; r < 7; ++r)
-                if (strchr(gl->rows[r], '#')) {
-                    inkTop = std::min(inkTop, r);
-                    inkBot = std::max(inkBot, r);
-                }
-        }
-        if (inkBot < inkTop) return;
-    }
-    const int totalW = PixelTextWidth(text, cellF);
-    const int blockH = baselineAlign ? 7 * cell : (inkBot - inkTop + 1) * cell;
-    const int y0 = cy - blockH / 2 - (baselineAlign ? 0 : inkTop * cell);
-    const int x0 = cx - totalW / 2;
-    const ARGB colArgb = col.GetValue();
-    const ARGB accentArgb = accentCol.GetValue();
-    const int shadowOff = std::max(1, cell / 4);
-    const int pad = 1 + shadowOff;
-
-    PixelTextCacheEntry* hit = nullptr;
-    size_t oldestIdx = 0;
-    UINT64 oldest = UINT64_MAX;
-    for (size_t i = 0; i < g_pixelTextCache.size(); ++i) {
-        PixelTextCacheEntry& e = g_pixelTextCache[i];
-        if (e.text == text && e.cell == cell && e.col == colArgb &&
-            e.accentCol == accentArgb && e.accentCh == accentCh &&
-            e.baselineAlign == baselineAlign) {
-            hit = &e;
-            break;
-        }
-        if (e.used < oldest) {
-            oldest = e.used;
-            oldestIdx = i;
-        }
-    }
-    if (!hit) {
-        Bitmap* bmp = new Bitmap(totalW + 2 * pad, blockH + 2 * pad, PixelFormat32bppARGB);
-        RenderPixelTextOnBitmap(bmp, text, cell, colArgb, accentArgb, accentCh, pad);
-        PixelTextCacheEntry e;
-        e.text = text;
-        e.cell = cell;
-        e.col = colArgb;
-        e.accentCol = accentArgb;
-        e.accentCh = accentCh;
-        e.baselineAlign = baselineAlign;
-        e.bmp = bmp;
-        e.used = ++g_pixelTextClock;
-        if (g_pixelTextCache.size() >= 48) {
-            delete g_pixelTextCache[oldestIdx].bmp;
-            g_pixelTextCache[oldestIdx] = e;
-        } else {
-            g_pixelTextCache.push_back(e);
-        }
-        hit = &g_pixelTextCache.back();
-    }
-    hit->used = ++g_pixelTextClock;
-    g.DrawImage(hit->bmp, x0 - pad, y0 - pad);
-}
-
-// Ratpajama skin: bat silhouette used as the fader cap. The outline is the
-// right half (x: 0 = center, 1 = wing tip; y: 0 = top, 1 = bottom), mirrored.
-static void DrawBat(Graphics& g, const RECT& r, const Color& fill) {
-    static const float half[][2] = {
-        { 0.000f, 0.145f }, // head top (dip between the ears)
-        { 0.028f, 0.055f }, // inner ear edge
-        { 0.068f, 0.000f }, // ear tip
-        { 0.128f, 0.118f }, // outer ear base
-        { 0.165f, 0.330f }, // shoulder
-        { 0.360f, 0.130f }, // wing leading edge
-        { 1.000f, 0.030f }, // wing tip
-        { 0.910f, 0.290f }, // outer edge
-        { 0.800f, 0.520f }, // wing bottom corner
-        { 0.560f, 0.410f }, // scallop valley
-        { 0.465f, 0.585f }, // scallop point
-        { 0.290f, 0.480f }, // scallop valley
-        { 0.215f, 0.710f }, // inner bottom point
-        { 0.055f, 0.775f }, // body bottom
-        { 0.000f, 1.000f }, // tail tip
-    };
-    const int halfCount = (int)(sizeof(half) / sizeof(half[0]));
-    const int total = halfCount * 2 - 1; // mirrored without duplicating the center line
-    PointF pts[64];
-    float cx = (r.left + r.right) / 2.0f;
-    float cy = (float)r.top;
-    float sx = (r.right - r.left) / 2.0f;
-    float sy = (float)(r.bottom - r.top);
-    for (int i = 0; i < halfCount; ++i)
-        pts[i] = PointF(cx + half[i][0] * sx, cy + half[i][1] * sy);
-    for (int i = halfCount; i < total; ++i)
-        pts[i] = PointF(cx - half[total - i][0] * sx, cy + half[total - i][1] * sy);
-
-    GraphicsPath p;
-    p.AddPolygon(pts, total);
-    SolidBrush body(fill);
-    g.FillPath(&body, &p);
-    Pen outline(Color(255, 20, 22, 27), 1.2f);
-    g.DrawPath(&outline, &p);
-
-    // Eyes (white dots) when there is room for them
-    float eyeR = 0.045f * sy;
-    if (eyeR >= 1.0f) {
-        SolidBrush eye(Color(255, 245, 247, 250));
-        g.FillEllipse(&eye, cx - 0.093f * sx - eyeR, cy + 0.235f * sy - eyeR, eyeR * 2, eyeR * 2);
-        g.FillEllipse(&eye, cx + 0.093f * sx - eyeR, cy + 0.235f * sy - eyeR, eyeR * 2, eyeR * 2);
-    }
-}
+static GuiFonts g_fonts;
 
 // PERF: each strip's chrome (panel, title, buttons, tracks, jack) changes
 // rarely; it is rasterized once into a per-strip bitmap and blitted every
@@ -559,20 +286,6 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
 
     SolidBrush textWhite(Color(255, 232, 236, 242));
     SolidBrush textDim(Color(255, 150, 160, 175));
-
-    auto drawRoundRect = [&](Graphics& gg, const RECT& r, int rad, const Brush* fill, const Pen* pen) {
-        // PERF: one reusable path (Reset) instead of allocating ~90
-        // GraphicsPath objects per frame.
-        static GraphicsPath p; // GUI is single-threaded
-        p.Reset();
-        p.AddArc(r.left, r.top, rad, rad, 180, 90);
-        p.AddArc(r.right - rad, r.top, rad, rad, 270, 90);
-        p.AddArc(r.right - rad, r.bottom - rad, rad, rad, 0, 90);
-        p.AddArc(r.left, r.bottom - rad, rad, rad, 90, 90);
-        p.CloseFigure();
-        if (fill) gg.FillPath(fill, &p);
-        if (pen) gg.DrawPath(pen, &p);
-    };
 
     // Header band: accent bar + big title, top menu bar, right-anchored hint
     ThemePalette pal = CurrentPalette();
@@ -622,7 +335,7 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
             bool active = (i == g_menuOpen) || (i == g_menuHover);
             if (active) {
                 SolidBrush hl(active && i == g_menuOpen ? Color(255, 58, 64, 78) : Color(255, 46, 51, 64));
-                drawRoundRect(g, g_menuBtnRects[i], std::max(3, (int)(5 * hm.scale)), &hl, nullptr);
+                DrawRoundRect(g, g_menuBtnRects[i], std::max(3, (int)(5 * hm.scale)), &hl, nullptr);
             }
             RectF titleBox((REAL)g_menuBtnRects[i].left, (REAL)g_menuBtnRects[i].top,
                            w, menuBtnH);
@@ -632,6 +345,36 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
             SolidBrush menuTextBrush(active ? Color(255, 240, 244, 250) : Color(255, 196, 202, 214));
             g.DrawString(kMenuTitles[i], -1, &btnFont, titleBox, &sfMenu, &menuTextBrush);
             mx += w + (REAL)(int)(2 * hm.scale);
+        }
+
+        if (g_midi) {
+            mx += (REAL)(int)(18 * hm.scale);
+            auto toggle = [&](RECT& r, const wchar_t* label, bool on) {
+                const int bw = (int)(62 * hm.scale);
+                r = { (int)mx, (int)menuY, (int)mx + bw, (int)(menuY + menuBtnH) };
+                SolidBrush fill(on ? pal.masterBadge : Color(255, 44, 49, 60));
+                Pen border(on ? pal.masterBadgeBorder : Color(255, 78, 86, 100), 1.0f);
+                DrawRoundRect(g, r, std::max(3, (int)(5 * hm.scale)), &fill, &border);
+                DrawStringFit(g, label, btnFont, r, on ? textWhite : textDim, 0);
+                mx += (REAL)(bw + (int)(6 * hm.scale));
+            };
+            toggle(g_viewAudioBtn, L"AUDIO", g_showAudio);
+            toggle(g_viewMidiBtn, L"MIDI", g_showMidi);
+
+            // RTP-MIDI status: one dot per network port
+            mx += (REAL)(int)(8 * hm.scale);
+            RECT lbl = { (int)mx, (int)menuY, (int)mx + (int)(28 * hm.scale), (int)(menuY + menuBtnH) };
+            DrawStringFit(g, L"RTP", smallFont, lbl, textDim, 0);
+            const int dot = std::max(6, (int)(8 * hm.scale));
+            int dx = lbl.right + (int)(4 * hm.scale);
+            for (int p = 0; p < MidiEngine::NUM_NET_PORTS; ++p) {
+                const MidiEngine::NetState st = g_midi->GetNetworkState(p);
+                SolidBrush fill(st == MidiEngine::NetState::Connected ? Color(255, 46, 200, 100)
+                              : st == MidiEngine::NetState::PortBusy ? Color(255, 215, 55, 55)
+                              : Color(255, 90, 96, 108));
+                g.FillEllipse(&fill, dx, hm.height / 2 - dot / 2, dot, dot);
+                dx += dot + (int)(5 * hm.scale);
+            }
         }
     }
 
@@ -660,6 +403,13 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
         g.DrawString(hintText.c_str(), (INT)hintText.size(), &smallFont, hintBox, &sfHint, &textDim);
     }
 
+    if (MidiVisible())
+        DrawMidiPanel(g, MidiArea(rc, hm), hm.scale, *g_midi, { &stripFont, &smallFont, &btnFont });
+    if (!AudioVisible()) {
+        g_addInBtn = g_remInBtn = g_addOutBtn = g_remOutBtn = {};
+        return;
+    }
+
     const int numIn = IN_COUNT();
     const int numOut = OUT_COUNT();
     const int totalStrips = TOTAL_STRIPS();
@@ -672,18 +422,7 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
     auto drawGroupBox = [&](int first, int count) {
         RECT box = GroupBoxRect(strips, first, count, hm.scale);
 
-        const int r = std::max(6, (int)(10 * hm.scale));
-        GraphicsPath path;
-        path.AddArc(box.left, box.top, r, r, 180, 90);
-        path.AddArc(box.right - r, box.top, r, r, 270, 90);
-        path.AddArc(box.right - r, box.bottom - r, r, r, 0, 90);
-        path.AddArc(box.left, box.bottom - r, r, r, 90, 90);
-        path.CloseFigure();
-
-        SolidBrush groupBrush(Color(255, 28, 32, 39));
-        Pen groupPen(Color(255, 62, 70, 84), 1.2f);
-        g.FillPath(&groupBrush, &path);
-        g.DrawPath(&groupPen, &path);
+        DrawGroupPanel(g, box, hm.scale);
     };
     drawGroupBox(0, numIn);
     drawGroupBox(numIn, numOut + 1);
@@ -691,14 +430,7 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
     // +/− strip buttons: [+][-] on the top-right corner of each group box.
     // Left click = one strip, right click on "+" = all remaining pairs.
     auto drawStripBtn = [&](const RECT& r, const wchar_t* label) {
-        SolidBrush bg(Color(255, 44, 49, 60));
-        Pen border(Color(255, 78, 86, 100), 1.0f);
-        drawRoundRect(g, r, std::max(3, (int)(4 * hm.scale)), &bg, &border);
-        RectF box((REAL)r.left, (REAL)r.top, (REAL)(r.right - r.left), (REAL)(r.bottom - r.top));
-        StringFormat sf;
-        sf.SetAlignment(StringAlignmentCenter);
-        sf.SetLineAlignment(StringAlignmentCenter);
-        g.DrawString(label, -1, &btnFont, box, &sf, &textWhite);
+        DrawSmallButton(g, r, label, btnFont, textWhite, hm.scale);
     };
     {
         RECT inBox = GroupBoxRect(strips, 0, numIn, hm.scale);
@@ -846,12 +578,12 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
             if (!isMasterOut) {
                 SolidBrush devBtnBrush(Color(255, 24, 27, 32));
                 Pen devBtnPen(isInput ? Color(255, 70, 130, 220) : pal.outBtnBorder, 1.2f);
-                drawRoundRect(sg, st.deviceBtn, std::max(3, (int)(6 * s)), &devBtnBrush, &devBtnPen);
+                DrawRoundRect(sg, st.deviceBtn, std::max(3, (int)(6 * s)), &devBtnBrush, &devBtnPen);
                 DrawStringFit(sg, devLabel, smallFont, st.deviceBtn, textWhite, (int)(7 * s));
             } else {
                 SolidBrush masterBadge(pal.masterBadge);
                 Pen masterPen(pal.masterBadgeBorder, 1.0f);
-                drawRoundRect(sg, st.deviceBtn, std::max(3, (int)(6 * s)), &masterBadge, &masterPen);
+                DrawRoundRect(sg, st.deviceBtn, std::max(3, (int)(6 * s)), &masterBadge, &masterPen);
                 DrawStringFit(sg, L"MASTER", btnFont, st.deviceBtn, textWhite, (int)(6 * s));
             }
 
@@ -862,16 +594,14 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
                 swprintf_s(ptxt, L"%d-%d", curOffset * 2 + 1, curOffset * 2 + 2);
                 SolidBrush pairBg(Color(255, 24, 27, 32));
                 Pen pairPen(Color(255, 120, 126, 140), 1.0f);
-                drawRoundRect(sg, st.pairBtn, std::max(2, (int)(4 * s)), &pairBg, &pairPen);
+                DrawRoundRect(sg, st.pairBtn, std::max(2, (int)(4 * s)), &pairBg, &pairPen);
                 DrawStringFit(sg, ptxt, smallFont, st.pairBtn, textWhite, (int)(3 * s));
             }
 
             // Jack socket
-            int jackR = std::max(7, (int)(11 * s));
-            SolidBrush jackOuter(Color(255, 16, 18, 22));
-            Pen jackRing(selectedJack ? Color(255, 255, 215, 0) : Color(255, 165, 175, 190), selectedJack ? 3.0f : 2.0f);
-            sg.FillEllipse(&jackOuter, st.jackCenter.x - jackR, st.jackCenter.y - jackR, jackR * 2, jackR * 2);
-            sg.DrawEllipse(&jackRing, st.jackCenter.x - jackR, st.jackCenter.y - jackR, jackR * 2, jackR * 2);
+            DrawJack(sg, st.jackCenter, std::max(7, (int)(11 * s)), Color(255, 16, 18, 22),
+                     selectedJack ? Color(255, 255, 215, 0) : Color(255, 165, 175, 190),
+                     selectedJack ? 3.0f : 2.0f);
 
             // Dual Faders (L / R): tracks + channel letters
             int trackW = std::max(5, (int)(8 * s));
@@ -889,7 +619,7 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
             // Monitor button (input strips): tri-state MON / DAW / MUTE
             if (isInput && !isMasterOut) {
                 SolidBrush monoBrush(mono ? pal.monoActive : Color(255, 55, 60, 68));
-                drawRoundRect(sg, st.monoToggle, std::max(2, (int)(4 * s)), &monoBrush, nullptr);
+                DrawRoundRect(sg, st.monoToggle, std::max(2, (int)(4 * s)), &monoBrush, nullptr);
                 DrawStringFit(sg, mono ? L"MONO" : L"STEREO", btnFont, st.monoToggle, textWhite, (int)(4 * s));
 
                 const wchar_t* label = L"MON";
@@ -900,20 +630,20 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
                     else if (m == MonitorState::Off) { label = L"MUTE"; bg = Color(255, 215, 55, 55); }
                 }
                 SolidBrush monBrush(bg);
-                drawRoundRect(sg, st.monitorBtn, std::max(3, (int)(5 * s)), &monBrush, nullptr);
+                DrawRoundRect(sg, st.monitorBtn, std::max(3, (int)(5 * s)), &monBrush, nullptr);
                 DrawStringFit(sg, label, btnFont, st.monitorBtn, textWhite, (int)(4 * s));
             } else if (isMasterOut) {
                 // Single MUTE button spanning both faders (Master has one mute)
                 bool muted = mutedL; // master mute mirrors into both
                 SolidBrush muteBrush(muted ? Color(255, 215, 55, 55) : Color(255, 55, 60, 68));
-                drawRoundRect(sg, st.monitorBtn, std::max(3, (int)(5 * s)), &muteBrush, nullptr);
+                DrawRoundRect(sg, st.monitorBtn, std::max(3, (int)(5 * s)), &muteBrush, nullptr);
                 DrawStringFit(sg, L"MUTE", btnFont, st.monitorBtn, textWhite, (int)(4 * s));
             } else {
                 SolidBrush muteBrushL(mutedL ? Color(255, 215, 55, 55) : Color(255, 55, 60, 68));
                 SolidBrush muteBrushR(mutedR ? Color(255, 215, 55, 55) : Color(255, 55, 60, 68));
                 int muteRad = std::max(3, (int)(5 * s));
-                drawRoundRect(sg, st.muteBtnL, muteRad, &muteBrushL, nullptr);
-                drawRoundRect(sg, st.muteBtnR, muteRad, &muteBrushR, nullptr);
+                DrawRoundRect(sg, st.muteBtnL, muteRad, &muteBrushL, nullptr);
+                DrawRoundRect(sg, st.muteBtnR, muteRad, &muteBrushR, nullptr);
                 DrawStringFit(sg, L"M-L", btnFont, st.muteBtnL, textWhite, (int)(3 * s));
                 DrawStringFit(sg, L"M-R", btnFont, st.muteBtnR, textWhite, (int)(3 * s));
             }
@@ -959,7 +689,7 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
                 const float ky = knobY - kh / 2.0f;
                 RECT kr = { (int)(kx + 0.5f), (int)(ky + 0.5f),
                             (int)(kx + kw + 0.5f), (int)(ky + kh + 0.5f) };
-                drawRoundRect(g, kr, knobRad, &tileBody, &tileRim);
+                DrawRoundRect(g, kr, knobRad, &tileBody, &tileRim);
                 const float cxm = kx + kw / 2.0f;
                 auto cup = [&](float yTop, float yBot, bool opensUp) {
                     const float wTop = (opensUp ? 12.0f : 7.0f) * s;
@@ -1032,107 +762,11 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
                     POINT pStart = strips[inCh].jackCenter;
                     POINT pEnd = strips[numIn + outCh].jackCenter;
 
-                    Pen cablePen(cableColors[inCh], 3.5f);
-                    cablePen.SetStartCap(LineCapRound);
-                    cablePen.SetEndCap(LineCapRound);
-
-                    PointF p1((REAL)pStart.x, (REAL)pStart.y);
-                    PointF c1((REAL)pStart.x, (REAL)(pStart.y + 45));
-                    PointF c2((REAL)pEnd.x, (REAL)(pEnd.y + 45));
-                    PointF p2((REAL)pEnd.x, (REAL)pEnd.y);
-                    g.DrawBezier(&cablePen, p1, c1, c2, p2);
+                    DrawCable(g, pStart, pEnd, cableColors[inCh]);
                 }
             }
         }
     }
-}
-
-// Dark owner-drawn menu state; WM_MEASUREITEM/WM_DRAWITEM read these
-// while TrackPopupMenu's modal loop runs on the mixer window. Used by both
-// the device dropdowns and the top menu bar.
-struct MenuItem {
-    std::wstring text;
-    bool checked = false;   // purple/accent dot on the left
-    bool separator = false; // painted as a thin line, cannot be selected
-    bool disabled = false;  // gray text, skipped by keyboard navigation
-};
-static std::vector<MenuItem> g_menuItems;
-
-// Menu chrome follows the theme accent so dropdowns match the mixer.
-static COLORREF g_menuDotColor = RGB(155, 81, 224);
-static COLORREF g_menuHoverColor = RGB(86, 60, 130);
-static void SyncMenuThemeColors() {
-    ThemePalette pal = CurrentPalette();
-    g_menuDotColor = RGB((int)pal.accent.GetR(), (int)pal.accent.GetG(), (int)pal.accent.GetB());
-    g_menuHoverColor = g_skin == SKIN_RATPAJAMA ? RGB(128, 38, 46) : RGB(86, 60, 130);
-}
-
-static HFONT GetMenuFont() {
-    static HFONT f = CreateFontW(-15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                                 DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                 CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
-    return f;
-}
-
-static LRESULT HandleMenuMeasure(HWND hwnd, WPARAM wParam, LPARAM lParam) {
-    MEASUREITEMSTRUCT* mis = (MEASUREITEMSTRUCT*)lParam;
-    if (mis->CtlType != ODT_MENU) return FALSE;
-    int item = (int)(intptr_t)mis->itemData;
-    if (item >= 0 && item < (int)g_menuItems.size() && g_menuItems[item].separator) {
-        mis->itemWidth = 10;
-        mis->itemHeight = 9;
-        return TRUE;
-    }
-    const wchar_t* text = (item >= 0 && item < (int)g_menuItems.size()) ? g_menuItems[item].text.c_str() : L"";
-    HDC hdc = GetDC(hwnd);
-    RECT rc = { 0, 0, 0, 0 };
-    HGDIOBJ old = SelectObject(hdc, GetMenuFont());
-    DrawTextW(hdc, text, -1, &rc, DT_CALCRECT | DT_SINGLELINE);
-    SelectObject(hdc, old);
-    ReleaseDC(hwnd, hdc);
-    mis->itemWidth = rc.right + 52; // room for the marker dot + padding
-    mis->itemHeight = (UINT)std::max(26, (int)rc.bottom + 10);
-    return TRUE;
-}
-
-static void HandleMenuDraw(WPARAM wParam, LPARAM lParam) {
-    DRAWITEMSTRUCT* dis = (DRAWITEMSTRUCT*)lParam;
-    if (dis->CtlType != ODT_MENU) return;
-    int item = (int)(intptr_t)dis->itemData;
-    bool valid = item >= 0 && item < (int)g_menuItems.size();
-    MenuItem it = valid ? g_menuItems[item] : MenuItem{};
-    bool hover = (dis->itemState & ODS_SELECTED) != 0 && !it.separator && !it.disabled;
-
-    HBRUSH bg = CreateSolidBrush(hover ? g_menuHoverColor : RGB(34, 38, 46));
-    FillRect(dis->hDC, &dis->rcItem, bg);
-    DeleteObject(bg);
-
-    if (it.separator) {
-        int cy = (dis->rcItem.top + dis->rcItem.bottom) / 2;
-        RECT line = { dis->rcItem.left + 10, cy, dis->rcItem.right - 10, cy + 1 };
-        HBRUSH lineBrush = CreateSolidBrush(RGB(58, 64, 76));
-        FillRect(dis->hDC, &line, lineBrush);
-        DeleteObject(lineBrush);
-        return;
-    }
-
-    if (it.checked) {
-        int cy = (dis->rcItem.top + dis->rcItem.bottom) / 2;
-        RECT dot = { dis->rcItem.left + 12, cy - 4, dis->rcItem.left + 20, cy + 4 };
-        HBRUSH dotBrush = CreateSolidBrush(g_menuDotColor);
-        FillRect(dis->hDC, &dot, dotBrush);
-        DeleteObject(dotBrush);
-    }
-
-    SetBkMode(dis->hDC, TRANSPARENT);
-    SetTextColor(dis->hDC, it.disabled ? RGB(120, 126, 136)
-                     : hover ? RGB(244, 246, 250) : RGB(208, 214, 224));
-    RECT tr = dis->rcItem;
-    tr.left += 34;
-    tr.right -= 12;
-    HGDIOBJ old = SelectObject(dis->hDC, GetMenuFont());
-    DrawTextW(dis->hDC, it.text.c_str(), -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
-    SelectObject(dis->hDC, old);
 }
 
 static void ShowDeviceMenu(HWND hwnd, bool isInput, int channelIdx, POINT screenPt) {
@@ -1768,6 +1402,44 @@ bool LoadLastPatchIfAny(WasapiEngine* engine) {
     return false;
 }
 
+// AUDIO / MIDI header buttons. At least one panel always stays on.
+static bool HandleViewClick(HWND hwnd, POINT pt) {
+    if (!g_midi) return false;
+    const bool onAudio = PtInRect(&g_viewAudioBtn, pt) != FALSE;
+    if (!onAudio && !PtInRect(&g_viewMidiBtn, pt)) return false;
+    if (onAudio) { if (g_showMidi) g_showAudio = !g_showAudio; }
+    else         { if (g_showAudio) g_showMidi = !g_showMidi; }
+    SaveUiPref(L"ShowAudio", g_showAudio ? 1 : 0);
+    SaveUiPref(L"ShowMidi", g_showMidi ? 1 : 0);
+    g_selectedInputForPatch = -1;
+    g_hoverDeviceStrip = -1;
+
+    // Two stacked panels need room: grow a small, non-maximized window
+    RECT wr;
+    MONITORINFO mi = { sizeof(mi) };
+    if (g_showAudio && g_showMidi && !IsZoomed(hwnd) && GetWindowRect(hwnd, &wr) && wr.bottom - wr.top < 820 &&
+        GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
+        const int h = std::min<int>(820, mi.rcWork.bottom - mi.rcWork.top);
+        const int y = std::max<int>(mi.rcWork.top, std::min<int>(wr.top, mi.rcWork.bottom - h));
+        SetWindowPos(hwnd, nullptr, wr.left, y, wr.right - wr.left, h, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    InvalidateRect(hwnd, nullptr, FALSE);
+    return true;
+}
+
+static bool HandleMidiClick(HWND hwnd, POINT pt) {
+    if (!MidiVisible()) return false;
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    const HeaderMetrics hm = ComputeHeader(rc);
+    const RECT area = MidiArea(rc, hm);
+    if (!PtInRect(&area, pt)) return false;
+    MidiPanelClick(hwnd, pt, area, hm.scale, *g_midi);
+    SaveMidiState(*g_midi);
+    InvalidateRect(hwnd, nullptr, FALSE);
+    return true;
+}
+
 static LRESULT CALLBACK MixerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
         case WM_CREATE: {
@@ -1776,6 +1448,7 @@ static LRESULT CALLBACK MixerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             timeBeginPeriod(1);
             SetTimer(hwnd, 1, 15, nullptr); // ~60 FPS meter refresh
             LoadUiPrefs();
+            LoadViewPrefs();
             SyncMenuThemeColors();
             LoadLastPatchIfAny(g_engine);
             return 0;
@@ -1897,6 +1570,7 @@ static LRESULT CALLBACK MixerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
         }
         case WM_LBUTTONDBLCLK: {
             POINT pt = { (short)LOWORD(lParam), (short)HIWORD(lParam) };
+            if (HandleViewClick(hwnd, pt) || HandleMidiClick(hwnd, pt)) return 0;
             RECT rc;
             GetClientRect(hwnd, &rc);
             StripLayout strips[kMaxGuiStrips];
@@ -1927,6 +1601,8 @@ static LRESULT CALLBACK MixerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             RECT rc;
             GetClientRect(hwnd, &rc);
             HeaderMetrics hm = ComputeHeader(rc);
+
+            if (HandleViewClick(hwnd, pt) || HandleMidiClick(hwnd, pt)) return 0;
 
             // Top menu bar: File / Settings / Theme / Skin / Help
             for (int m = 0; m < kMenuBarCount; ++m) {
@@ -2134,8 +1810,7 @@ static LRESULT CALLBACK MixerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             {
                 // The tray process outlives the panel: free the render caches
                 // so open/close cycles don't leak GDI objects.
-                for (auto& e : g_pixelTextCache) delete e.bmp;
-                g_pixelTextCache.clear();
+                ClearPixelTextCache();
                 for (auto& l : g_stripLayers) {
                     delete l.bmp;
                     l = StripLayerCache{};
@@ -2179,7 +1854,7 @@ void ShowMixerWindow(HWND parent, WasapiEngine* engine) {
     RegisterClassW(&wc);
 
     HWND hwnd = CreateWindowExW(
-        0, className, L"Patchb@y",
+        0, className, L"REALTIMEProject - Patchb@y",
         WS_OVERLAPPEDWINDOW | WS_VISIBLE,
         CW_USEDEFAULT, CW_USEDEFAULT, 1500, 620,
         parent, nullptr, wc.hInstance, nullptr

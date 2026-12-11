@@ -1,5 +1,15 @@
-Patchb@y (Realtime Project) 1.3.1
+Patchb@y (Realtime Project) 1.4.6
 =================================
+
+REALTIMEProject: AUDIO and MIDI in one window
+---------------------------------------------
+- Header buttons AUDIO and MIDI show or hide each panel.
+- MIDI: 6 IN and 3 OUT. RTP-MIDI sessions on UDP 5004 and 5006 (e.g. rtpmidid)
+  or local MIDI ports. Click an IN jack, then an OUT jack, to patch a cable.
+- loopMIDI provides the virtual ports your DAW listens to. Create them in the
+  loopMIDI window, then pick them in the MIDI OUT strips.
+- The MIDI patch is saved automatically.
+- Replaces the standalone MIDIb@y.
 
 Requirements / Dependencies
 ---------------------------

@@ -20,3 +20,7 @@ Patchbay (Realtime Project) - Licenca de uso
    instalador e e instalado em nome do usuario final. (c) Microsoft
    Corporation. Redistribuicao conforme os termos da licenca da Microsoft
    para o VC++ Redistributable; o software nao altera esse pacote.
+
+5. loopMIDI (Tobias Erichsen) NAO vem embutido neste instalador. Quando
+   escolhido, e instalado pelo winget a partir do pacote oficial, sob a
+   licenca do proprio autor.

@@ -52,6 +52,9 @@ void PumpThread(ConnState* cs) {
     auto lastNames = std::chrono::steady_clock::now();
     while (b->pumpRun.load()) {
         bool any = false;
+        // Heartbeat for the driver watchdog: advances even when no input
+        // strip has a device (reserved[0] of the shared header)
+        InterlockedIncrement(reinterpret_cast<volatile LONG*>(&b->layout->reserved[0]));
         // engine capture -> shared input rings (consumed later by the DAW)
         for (int i = 0; i < nIn; ++i) {
             size_t got;

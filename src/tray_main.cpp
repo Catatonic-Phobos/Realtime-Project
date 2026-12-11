@@ -11,6 +11,8 @@
 #include <thread>
 #include "wasapi_engine.h"
 #include "mixer_gui.h"
+#include "midi_engine.h"
+#include "midi_panel.h"
 #include "ipc_server.h"
 #include "update_check.h"
 #include "debug_log.h"
@@ -147,6 +149,12 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
 
     StartIpcServer(g_engine);
 
+    // MIDI runs on its own threads; a failure there never touches the audio
+    static MidiEngine midi;
+    LoadMidiState(midi);
+    midi.Start();
+    SetMixerMidiEngine(&midi);
+
     WNDCLASSW wc = {};
     wc.lpfnWndProc = WndProc;
     wc.hInstance = hInst;
@@ -161,7 +169,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
     g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     g_nid.uCallbackMessage = WM_TRAYICON;
     g_nid.hIcon = LoadIconW(nullptr, (LPCWSTR)IDI_APPLICATION);
-    wcscpy_s(g_nid.szTip, L"Patchb@y");
+    wcscpy_s(g_nid.szTip, L"REALTIMEProject");
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 
     // Non-blocking GitHub update check. Runs on every open of the tray
@@ -177,6 +185,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, LPWSTR, int) {
 
     Shell_NotifyIconW(NIM_DELETE, &g_nid);
     StopIpcServer();
+    midi.Stop();
     g_engine->Stop();
     dbglog::Writef("tray: stopped");
     return 0;

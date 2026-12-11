@@ -528,7 +528,12 @@ void AsioMixerDriver::StreamingLoop() {
     auto lastHeartbeat = clock::now();
     // Watchdog: if the tray-side pump stops advancing the input rings
     // (host restarted, pipe died), re-attach to the current host.
-    unsigned long long lastPumpWrite = m_bridge ? m_bridge->in[0].writeIdx : 0;
+    auto pumpBeat = [this]() -> unsigned long long {
+        if (!m_bridge) return 0;
+        // heartbeat + ring writes, so an older host (no heartbeat) still works
+        return static_cast<unsigned long long>(m_bridge->reserved[0]) + m_bridge->in[0].writeIdx;
+    };
+    unsigned long long lastPumpWrite = pumpBeat();
     int stallBlocks = 0;
     auto lastReattachAttempt = clock::now() - std::chrono::seconds(5);
     dbglog::Writef("StreamingLoop: enter, bufferFrames=%ld sr=%.0f", m_bufferFrames, m_sampleRate);
@@ -613,7 +618,7 @@ void AsioMixerDriver::StreamingLoop() {
 
         // Watchdog: ~0.8 s without the pump writing into the input rings
         // means the tray was restarted; reconnect (relaunching it if needed).
-        unsigned long long pumpWrite = m_bridge ? m_bridge->in[0].writeIdx : 0;
+        unsigned long long pumpWrite = pumpBeat();
         if (pumpWrite != lastPumpWrite) {
             lastPumpWrite = pumpWrite;
             stallBlocks = 0;
@@ -629,7 +634,7 @@ void AsioMixerDriver::StreamingLoop() {
                                     ? (int)m_bridge->outputCount : kDefaultBridgeOutputs;
                 for (int i = 0; i < nIn; ++i) ShmRingSkipToLatest(m_bridge->in[i]);
                 for (int o = 0; o < nOut; ++o) ShmRingSkipToLatest(m_bridge->out[o]);
-                lastPumpWrite = m_bridge->in[0].writeIdx;
+                lastPumpWrite = pumpBeat();
                 dbglog::Writef("StreamingLoop: re-attached to host");
             } else {
                 dbglog::Writef("StreamingLoop: re-attach failed, will retry");

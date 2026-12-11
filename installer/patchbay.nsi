@@ -9,7 +9,7 @@ Unicode true
 !include "x64.nsh"
 
 !define PRODUCT_NAME      "Patchb@y"
-!define PRODUCT_VERSION   "1.4.5"
+!define PRODUCT_VERSION   "1.4.6"
 !define PRODUCT_PUBLISHER "Realtime Project"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Patchbay"
 
@@ -27,10 +27,10 @@ SetCompressor /SOLID lzma
 InstType "Full (recommended)"
 InstType "Minimal"
 
-VIProductVersion "1.4.5.0"
+VIProductVersion "1.4.6.0"
 VIAddVersionKey /LANG=1033 "ProductName" "Patchb@y"
-VIAddVersionKey /LANG=1033 "FileVersion" "1.4.5.0"
-VIAddVersionKey /LANG=1033 "ProductVersion" "1.4.5.0"
+VIAddVersionKey /LANG=1033 "FileVersion" "1.4.6.0"
+VIAddVersionKey /LANG=1033 "ProductVersion" "1.4.6.0"
 VIAddVersionKey /LANG=1033 "CompanyName" "Realtime Project"
 VIAddVersionKey /LANG=1033 "FileDescription" "Patchb@y Setup - Virtual Audio Patchbay"
 VIAddVersionKey /LANG=1033 "LegalCopyright" "(c) 2026 Realtime Project. VB-Cable by VB-Audio (downloaded at install time)."
@@ -99,6 +99,11 @@ Section "Patchb@y (ASIO driver + audio service)" SEC_CORE
     DetailPrint "Stopping running PatchbayTray..."
     nsExec::Exec 'taskkill /IM PatchbayTray.exe /F'
     Pop $0
+    ; MIDIb@y is now part of this app and would compete for the same UDP ports
+    nsExec::Exec 'taskkill /IM MidiBay.exe /F'
+    Pop $0
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "MIDIb@y"
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "MidiBay"
     Sleep 800
 
     DetailPrint "Installing files to $INSTDIR ..."
@@ -128,6 +133,12 @@ Section "Patchb@y (ASIO driver + audio service)" SEC_CORE
         MessageBox MB_ICONEXCLAMATION|MB_OK \
             "regsvr32 returned code $0. $\nThe ASIO driver may not have been registered. $\nCheck whether Reaper sees 'Patchb@y'."
     ${EndIf}
+
+    DetailPrint "Allowing network MIDI (RTP-MIDI) from the local network..."
+    nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="REALTIMEProject MIDI"'
+    Pop $0
+    nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall add rule name="REALTIMEProject MIDI" dir=in action=allow protocol=UDP localport=5004-5007 remoteip=localsubnet program="$INSTDIR\PatchbayTray.exe"'
+    Pop $0
 
     DetailPrint "Configuring automatic start with Windows..."
     ; Recria o auto-start apenas se o usuario nao desligou o toggle
@@ -231,9 +242,34 @@ done:
 SectionEnd
 
 ; ---------------------------------------------------------------------------
+; Section: loopMIDI (virtual MIDI ports). Its license does not allow bundling,
+; so winget fetches the official package. Skipped on silent self-updates.
+; ---------------------------------------------------------------------------
+Section "loopMIDI (virtual MIDI ports, downloaded)" SEC_LOOP
+    SectionIn 1
+    ${If} ${Silent}
+        Goto loopdone
+    ${EndIf}
+    ${If} ${FileExists} "$PROGRAMFILES32\Tobias Erichsen\loopMIDI\loopMIDI.exe"
+        DetailPrint "loopMIDI is already installed - skipping."
+        Goto loopdone
+    ${EndIf}
+    DetailPrint "Installing loopMIDI with winget (needs internet)..."
+    nsExec::ExecToLog 'cmd.exe /c winget install --id TobiasErichsen.loopMIDI --exact --silent --accept-package-agreements --accept-source-agreements'
+    Pop $0
+    ${IfNot} ${FileExists} "$PROGRAMFILES32\Tobias Erichsen\loopMIDI\loopMIDI.exe"
+        MessageBox MB_ICONINFORMATION|MB_OK \
+            "loopMIDI could not be installed automatically.$\nThe official download page will open."
+        ExecShell "open" "https://www.tobias-erichsen.de/software/loopmidi.html"
+    ${EndIf}
+loopdone:
+SectionEnd
+
+; ---------------------------------------------------------------------------
 ; Section descriptions (components page)
 ; ---------------------------------------------------------------------------
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
+    !insertmacro MUI_DESCRIPTION_TEXT ${SEC_LOOP} "Virtual MIDI ports by Tobias Erichsen, from the official package via winget (accepts its license). Needs internet."
     !insertmacro MUI_DESCRIPTION_TEXT ${SEC_VCR} "Microsoft Visual C++ 2015-2022 runtime (x64), bundled. Required for Patchb@y to start."
     !insertmacro MUI_DESCRIPTION_TEXT ${SEC_CORE} "Patchb@y audio service + virtual ASIO driver. Required."
     !insertmacro MUI_DESCRIPTION_TEXT ${SEC_SM} "Start Menu shortcuts."
@@ -251,6 +287,9 @@ Section "Uninstall"
     nsExec::Exec 'taskkill /IM PatchbayTray.exe /F'
     Pop $0
     Sleep 800
+
+    nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="REALTIMEProject MIDI"'
+    Pop $0
 
     DetailPrint "Unregistering ASIO driver..."
     nsExec::Exec '"$SYSDIR\regsvr32.exe" /u /s "$INSTDIR\AsioMixer6Ch.dll"'

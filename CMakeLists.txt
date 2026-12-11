@@ -32,8 +32,11 @@ add_executable(PatchbayTray WIN32
     src/tray_main.cpp
     src/ipc_server.cpp
     src/mixer_gui.cpp
+    src/ui_common.cpp
+    src/midi_panel.cpp
     src/wasapi_engine.cpp
     src/update_check.cpp
+    src/midi_engine.cpp
 )
 
 target_include_directories(PatchbayTray PRIVATE src)
@@ -51,4 +54,27 @@ target_link_libraries(PatchbayTray PRIVATE
     winmm
     shell32
     winhttp
+    ws2_32
 )
+
+# MIDI backend self-test (build on demand: --target midi_selftest)
+add_executable(midi_selftest EXCLUDE_FROM_ALL
+    tests/midi_selftest.cpp
+    src/midi_engine.cpp
+)
+target_include_directories(midi_selftest PRIVATE src)
+target_link_libraries(midi_selftest PRIVATE winmm ws2_32 avrt)
+
+# Off-screen render of the mixer, to prove drawing refactors change no pixel
+add_executable(ui_snapshot EXCLUDE_FROM_ALL
+    tests/ui_snapshot.cpp
+    src/ui_common.cpp
+    src/midi_panel.cpp
+    src/midi_engine.cpp
+    src/midi_panel.cpp
+    src/wasapi_engine.cpp
+    src/update_check.cpp
+)
+target_include_directories(ui_snapshot PRIVATE src)
+target_link_libraries(ui_snapshot PRIVATE
+    ole32 uuid avrt mmdevapi gdi32 gdiplus user32 comctl32 comdlg32 winmm shell32 winhttp ws2_32)
