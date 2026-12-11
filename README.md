@@ -1,0 +1,48 @@
+# Patchb@y — REALTIMEProject
+
+Mixer / patchbay de áudio e roteador MIDI para Windows, com driver ASIO virtual.
+
+**[Baixar a versão mais recente](https://github.com/Catatonic-Phobos/Realtime-Project/releases/latest)** (1.5 beta)
+
+## O que faz
+
+**Áudio**
+- Cabos entre entradas e saídas, com fader, mute e medidor por canal.
+- Driver ASIO virtual "Patchb@y" para usar na DAW (por exemplo, Reaper).
+
+**MIDI**
+- 6 entradas e 3 saídas, ligadas por cabos.
+- Entradas por rede (RTP-MIDI, UDP 5004 e 5006, por exemplo `rtpmidid`) ou por portas MIDI do Windows.
+- Cada saída escolhe, por cabo, entre **MIDI ALL** e uma lista de canais (1 a 16). Clock, start/stop e SysEx passam sempre.
+
+Os botões **AUDIO** e **MIDI** no cabeçalho mostram ou escondem cada painel.
+
+## Instalação
+
+Requer Windows 10 ou 11, 64 bits.
+
+Baixe o `Patchbay-Setup-X.Y.Z.exe` na página de releases e execute. O instalador cuida do Visual C++ Runtime e oferece o VB-Cable e o loopMIDI (os dois precisam de internet).
+
+Depois de instalado, o Patchb@y fica na bandeja do Windows e inicia junto com o sistema. Quando há versão nova, ele pergunta ao iniciar se você quer atualizar.
+
+## Uso no Reaper
+
+Options > Preferences > Audio > Device > ASIO > **Patchb@y**.
+
+## Compilar
+
+Requer Visual Studio com C++ e CMake. O instalador requer também o NSIS 3.
+
+```
+cmake -B build -A x64
+cmake --build build --config Release
+installer\build_installer.bat
+```
+
+## Pastas
+
+| Pasta | Conteúdo |
+|---|---|
+| `src/` | aplicativo, driver ASIO e motores de áudio e MIDI |
+| `installer/` | instalador NSIS |
+| `tests/` | testes do MIDI e da interface |
