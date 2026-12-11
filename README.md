@@ -22,6 +22,7 @@ Os botões **AUDIO** e **MIDI** no cabeçalho mostram ou escondem cada painel.
 Requer Windows 10 ou 11, 64 bits.
 
 Baixe o `Patchbay-Setup-X.Y.Z.exe` na página de releases e execute. 
+
 https://github.com/Catatonic-Phobos/Realtime-Project/releases/latest
 
 O instalador cuida do Visual C++ Runtime e oferece o VB-Cable e o loopMIDI (os dois precisam de internet).
