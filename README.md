@@ -29,9 +29,11 @@ O instalador cuida do Visual C++ Runtime e oferece o VB-Cable e o loopMIDI (os d
 
 Depois de instalado, o Patchb@y fica na bandeja do Windows e inicia junto com o sistema. Quando há versão nova, ele pergunta ao iniciar se você quer atualizar.
 
-## Uso no Reaper
+## Uso em DAW e programas de Stream e Lives
 
 Options > Preferences > Audio > Device > ASIO > **Patchb@y**.
+
+Ele automaticamente já sai funcionando, mas caso precisar usar ele como Input ou Output personalizado, ele roda como driver ASIO normalmente.
 
 ## Compilar (Usuários avançados) - NÃO NECESSÁRIO.
 
