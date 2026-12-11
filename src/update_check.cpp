@@ -13,7 +13,7 @@
 namespace {
 
 constexpr wchar_t kGithubHost[] = L"api.github.com";
-constexpr wchar_t kTagsPath[] = L"/repos/Catatonic-Phobos/Realtime-Project/tags";
+constexpr wchar_t kLatestPath[] = L"/repos/Catatonic-Phobos/Realtime-Project/releases/latest";
 constexpr wchar_t kReleasesUrl[] = L"https://github.com/Catatonic-Phobos/Realtime-Project/releases";
 constexpr wchar_t kDownloadHost[] = L"github.com";
 constexpr int kUpdateCheckIntervalSeconds = 6 * 3600;
@@ -57,38 +57,16 @@ bool ParseVersionTag(const std::string& tag, int out[3]) {
     return got;
 }
 
-// Extracts every "name": "..." value (the tags array) and keeps the largest
-// version found. Simple and dependency-free; the payload is tiny.
+// "tag_name" of the release GitHub marks as latest. Only published releases
+// count, so a bare tag without an installer is never offered.
 bool LatestTagFromJson(const std::string& json, int outVer[3]) {
-    bool found = false;
-    size_t pos = 0;
-    while (true) {
-        pos = json.find("\"name\"", pos);
-        if (pos == std::string::npos) break;
-        pos = json.find('"', pos + 6);
-        if (pos == std::string::npos) break;
-        ++pos;
-        size_t end = json.find('"', pos);
-        if (end == std::string::npos) break;
-        std::string tag = json.substr(pos, end - pos);
-        pos = end + 1;
-
-        int v[3];
-        if (ParseVersionTag(tag, v)) {
-            if (!found) {
-                outVer[0] = v[0]; outVer[1] = v[1]; outVer[2] = v[2];
-                found = true;
-                continue;
-            }
-            for (int c = 0; c < 3; ++c) {
-                if (v[c] != outVer[c]) {
-                    if (v[c] > outVer[c]) { outVer[0]=v[0]; outVer[1]=v[1]; outVer[2]=v[2]; }
-                    break;
-                }
-            }
-        }
-    }
-    return found;
+    size_t pos = json.find("\"tag_name\"");
+    if (pos == std::string::npos) return false;
+    pos = json.find('"', pos + 10);
+    if (pos == std::string::npos) return false;
+    size_t end = json.find('"', ++pos);
+    if (end == std::string::npos) return false;
+    return ParseVersionTag(json.substr(pos, end - pos), outVer);
 }
 
 bool HttpsGet(const wchar_t* host, const wchar_t* path, std::string& body) {
@@ -125,7 +103,7 @@ bool HttpsGet(const wchar_t* host, const wchar_t* path, std::string& body) {
                 }
                 ok = true;
             } else {
-                dbglog::Writef("update: HTTP status %lu (repo private ou sem tags?)", status);
+                dbglog::Writef("update: HTTP status %lu (repo private ou sem releases?)", status);
             }
         }
     }
@@ -244,10 +222,10 @@ static void RunUpdateCheck(bool force, bool& online, bool& haveRemote, int remot
         dbglog::Writef("update: PATCHBAY_FORCE_UPDATE=1 -> simulating v99.0.0");
     } else {
         std::string body;
-        if (HttpsGet(kGithubHost, kTagsPath, body)) {
+        if (HttpsGet(kGithubHost, kLatestPath, body)) {
             online = true;
             haveRemote = LatestTagFromJson(body, remote);
-            if (!haveRemote) dbglog::Writef("update: no tags found on GitHub");
+            if (!haveRemote) dbglog::Writef("update: latest release has no version tag");
         } else {
             dbglog::Writef("update: could not reach GitHub (offline?)");
         }
@@ -274,6 +252,11 @@ void CheckForUpdateAsync(HWND notifyWnd, bool force) {
         bool online = false, haveRemote = false;
         int remote[3] = {0, 0, 0};
         RunUpdateCheck(force, online, haveRemote, remote);
+        // At logon the network is often not up yet: try again for a while.
+        for (int attempt = 0; attempt < 6 && !online; ++attempt) {
+            Sleep(10000);
+            RunUpdateCheck(true, online, haveRemote, remote);
+        }
         if (!haveRemote) return;
         int local[3] = { PATCHBAY_VERSION_A, PATCHBAY_VERSION_B, PATCHBAY_VERSION_C };
         bool newer = false;

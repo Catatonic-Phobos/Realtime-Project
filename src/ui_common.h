@@ -53,6 +53,14 @@ struct GuiFonts {
         btn   = new Gdiplus::Font(&family, 11.0f * s, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
         scale = s;
     }
+
+    // Must run before GdiplusShutdown: fonts do not survive it, and the panel
+    // can be reopened in the same process.
+    void Release() {
+        delete title; delete strip; delete body; delete btn;
+        title = strip = body = btn = nullptr;
+        scale = -1.0f;
+    }
 };
 
 void DrawStringFit(Gdiplus::Graphics& g, const std::wstring& text, const Gdiplus::Font& font,

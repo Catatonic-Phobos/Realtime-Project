@@ -291,19 +291,16 @@ void DrawBat(Graphics& g, const RECT& r, const Color& fill) {
 }
 
 void DrawRoundRect(Graphics& g, const RECT& r, int rad, const Brush* fill, const Pen* pen) {
-    // PERF: one reusable path (Reset) instead of allocating ~90
-    // GraphicsPath objects per frame. Never freed: a static object would be
-    // destroyed after GdiplusShutdown.
-    static GraphicsPath* p = nullptr; // GUI is single-threaded
-    if (!p) p = new GraphicsPath();
-    p->Reset();
-    p->AddArc(r.left, r.top, rad, rad, 180, 90);
-    p->AddArc(r.right - rad, r.top, rad, rad, 270, 90);
-    p->AddArc(r.right - rad, r.bottom - rad, rad, rad, 0, 90);
-    p->AddArc(r.left, r.bottom - rad, rad, rad, 90, 90);
-    p->CloseFigure();
-    if (fill) g.FillPath(fill, p);
-    if (pen) g.DrawPath(pen, p);
+    // A local path: a cached one would outlive GdiplusShutdown and crash the
+    // next time the panel opens.
+    GraphicsPath p;
+    p.AddArc(r.left, r.top, rad, rad, 180, 90);
+    p.AddArc(r.right - rad, r.top, rad, rad, 270, 90);
+    p.AddArc(r.right - rad, r.bottom - rad, rad, rad, 0, 90);
+    p.AddArc(r.left, r.bottom - rad, rad, rad, 90, 90);
+    p.CloseFigure();
+    if (fill) g.FillPath(fill, &p);
+    if (pen) g.DrawPath(pen, &p);
 }
 
 void DrawGroupPanel(Graphics& g, const RECT& box, float scale) {

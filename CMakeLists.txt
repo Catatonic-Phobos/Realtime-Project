@@ -78,3 +78,19 @@ add_executable(ui_snapshot EXCLUDE_FROM_ALL
 target_include_directories(ui_snapshot PRIVATE src)
 target_link_libraries(ui_snapshot PRIVATE
     ole32 uuid avrt mmdevapi gdi32 gdiplus user32 comctl32 comdlg32 winmm shell32 winhttp ws2_32)
+
+# Regression test: open/close the panel repeatedly inside one process
+add_executable(panel_reopen EXCLUDE_FROM_ALL
+    tests/panel_reopen.cpp
+    src/mixer_gui.cpp
+    src/ui_common.cpp
+    src/midi_panel.cpp
+    src/midi_engine.cpp
+    src/wasapi_engine.cpp
+    src/update_check.cpp
+)
+target_include_directories(panel_reopen PRIVATE src)
+target_compile_options(panel_reopen PRIVATE /Zi)
+target_link_options(panel_reopen PRIVATE /DEBUG)
+target_link_libraries(panel_reopen PRIVATE
+    ole32 uuid avrt mmdevapi gdi32 gdiplus user32 comctl32 comdlg32 winmm shell32 winhttp ws2_32 dbghelp)

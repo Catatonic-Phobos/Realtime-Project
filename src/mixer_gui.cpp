@@ -1811,6 +1811,7 @@ static LRESULT CALLBACK MixerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 // The tray process outlives the panel: free the render caches
                 // so open/close cycles don't leak GDI objects.
                 ClearPixelTextCache();
+                g_fonts.Release();
                 for (auto& l : g_stripLayers) {
                     delete l.bmp;
                     l = StripLayerCache{};

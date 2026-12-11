@@ -42,7 +42,6 @@ enum {
     T_TrayInstall,    // tray menu: install update (printf: %d.%d.%d)
     T_TrayExit,       // tray menu: exit
     T_BalloonTitle,   // tray balloon title
-    T_BalloonBody,    // tray balloon body
     T_BalloonDownloading, // balloon: downloading update (printf: %d.%d.%d)
     T_BalloonInstalling,  // balloon: downloaded, installer running
     T_BalloonDlFailed,    // balloon: download failed
@@ -139,17 +138,6 @@ inline const wchar_t* const kStrings[T_StringCount][kLangCount] = {
       L"Patchb@y - Update empfohlen", L"Patchb@y - рекомендуется обновление",
       L"Patchb@y - 建议更新", L"Patchb@y - アップデート推奨",
       L"Patchb@y - يوصى بالتحديث", L"Patchb@y - अपडेट अनुशंसित" },
-    // T_BalloonBody
-    { L"A newer version is available on GitHub. Click here to download and install it automatically.",
-      L"Existe uma versão mais nova no GitHub. Clique aqui para baixar e instalar automaticamente.",
-      L"Hay una versión más nueva en GitHub. Haga clic aquí para descargarla e instalarla automáticamente.",
-      L"Une version plus récente est disponible sur GitHub. Cliquez ici pour la télécharger et l'installer automatiquement.",
-      L"Eine neuere Version ist auf GitHub verfügbar. Hier klicken, um sie automatisch herunterzuladen und zu installieren.",
-      L"На GitHub доступна более новая версия. Нажмите здесь, чтобы скачать и установить её автоматически.",
-      L"GitHub 上有更新的版本。点击此处自动下载并安装。",
-      L"GitHub に新しいバージョンがあります。ここをクリックすると自動でダウンロードしてインストールします。",
-      L"يوجد إصدار أحدث على GitHub. انقر هنا لتنزيله وتثبيته تلقائياً.",
-      L"GitHub पर नया संस्करण उपलब्ध है। इसे अपने आप डाउनलोड और इंस्टॉल करने के लिए यहाँ क्लिक करें।" },
     // T_TrayInstall (printf: version %d.%d.%d)
     { L"Install update v%d.%d.%d", L"Instalar atualização v%d.%d.%d", L"Instalar actualización v%d.%d.%d",
       L"Installer la mise à jour v%d.%d.%d", L"Update v%d.%d.%d installieren", L"Установить обновление v%d.%d.%d",

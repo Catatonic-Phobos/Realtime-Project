@@ -15,6 +15,7 @@
 #include "midi_panel.h"
 #include "ipc_server.h"
 #include "update_check.h"
+#include "version.h"
 #include "debug_log.h"
 #include "i18n.h"
 
@@ -55,6 +56,21 @@ void StartSelfUpdate() {
     BeginSelfUpdate(nullptr, g_updateVer);
 }
 
+// Startup (and manual check) prompt. Opening the panel never asks, so the
+// update can not interrupt the audio in the middle of a session.
+void AskToUpdate() {
+    static bool asking = false; // the modal loop still dispatches messages
+    if (asking) return;
+    asking = true;
+    wchar_t body[512];
+    swprintf_s(body, TR(T_UpdNew), g_updateVer[0], g_updateVer[1], g_updateVer[2],
+               PATCHBAY_VERSION_W);
+    int answer = MessageBoxW(nullptr, body, TR(T_UpdTitle),
+                             MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND);
+    asking = false;
+    if (answer == IDYES) StartSelfUpdate();
+}
+
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (msg == WM_TRAYICON) {
         if (lParam == WM_LBUTTONDBLCLK) {
@@ -82,9 +98,6 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 dbglog::Writef("tray: exit requested");
                 PostQuitMessage(0);
             }
-        } else if (lParam == NIN_BALLOONUSERCLICK && g_updateAvailable) {
-            // Balloon click = download and install in place.
-            StartSelfUpdate();
         }
         return 0;
     }
@@ -94,14 +107,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         g_updateVer[1] = HIWORD(lParam);
         g_updateVer[2] = LOWORD(lParam);
         swprintf_s(g_updateVersion, L"v%d.%d.%d", g_updateVer[0], g_updateVer[1], g_updateVer[2]);
-        NOTIFYICONDATAW nid = g_nid;
-        nid.uFlags = NIF_INFO;
-        nid.dwInfoFlags = NIIF_INFO;
-        nid.uTimeout = 15000;
-        wcscpy_s(nid.szInfoTitle, TR(T_BalloonTitle));
-        wcscpy_s(nid.szInfo, TR(T_BalloonBody));
-        Shell_NotifyIconW(NIM_MODIFY, &nid);
         dbglog::Writef("tray: update found %ls", g_updateVersion);
+        AskToUpdate();
         return 0;
     }
     if (msg == WM_APP_UPDATE_LAUNCHED) {
