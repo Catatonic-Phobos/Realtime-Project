@@ -197,6 +197,14 @@ static RECT GroupBoxRect(const StripLayout* strips, int first, int count, float 
 }
 
 // Full (untruncated) device name for a strip; empty when there is nothing to show.
+// MASTER button: WASAPI Exclusive is always on; the count shows how many streams
+// got it (the rest are devices that refuse it, e.g. 44.1 kHz only or loopback)
+static std::wstring MasterModeLabel() {
+    if (!g_engine) return L"EXCLUSIVE";
+    return L"EXCLUSIVE " + std::to_wstring(g_engine->ExclusiveStreams()) + L"/" +
+           std::to_wstring(g_engine->OpenStreams());
+}
+
 static std::wstring DeviceFullName(int stripIdx) {
     if (!g_engine || stripIdx == MASTER_STRIP()) return L"";
     const int numIn = IN_COUNT();
@@ -510,7 +518,7 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
         else if (isInput) swprintf_s(title, L"IN %d", idx + 1);
         else if (isMasterOut) swprintf_s(title, L"MASTER");
         else swprintf_s(title, L"OUT %d", idx + 1);
-        std::wstring devLabel = isMasterOut ? std::wstring() : DeviceFullName(i);
+        std::wstring devLabel = isMasterOut ? MasterModeLabel() : DeviceFullName(i);
         const bool mono = (isInput && g_engine) && g_engine->GetInputChannel(idx).monoFold;
         const int monVal = (isInput && g_engine) ? (int)g_engine->GetInputChannel(idx).monitor : 0;
         const bool selectedJack = (isInput && g_selectedInputForPatch == idx);
@@ -584,7 +592,7 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
                 SolidBrush masterBadge(pal.masterBadge);
                 Pen masterPen(pal.masterBadgeBorder, 1.0f);
                 DrawRoundRect(sg, st.deviceBtn, std::max(3, (int)(6 * s)), &masterBadge, &masterPen);
-                DrawStringFit(sg, L"MASTER", btnFont, st.deviceBtn, textWhite, (int)(6 * s));
+                DrawStringFit(sg, devLabel, btnFont, st.deviceBtn, textWhite, (int)(6 * s));
             }
 
             // Channel-pair selector: only for endpoints with more than one
@@ -1501,7 +1509,7 @@ static LRESULT CALLBACK MixerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             // Below ~1130px the 12 strips can no longer render legibly
             MINMAXINFO* mmi = (MINMAXINFO*)lParam;
             mmi->ptMinTrackSize.x = 1130;
-            mmi->ptMinTrackSize.y = 540;
+            mmi->ptMinTrackSize.y = (g_showAudio && g_showMidi && g_midi) ? 780 : 540;
             return 0;
         }
         case WM_MEASUREITEM:
@@ -1854,12 +1862,14 @@ void ShowMixerWindow(HWND parent, WasapiEngine* engine) {
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
     RegisterClassW(&wc);
 
+    LoadViewPrefs(); // so the first window size already fits both panels
     HWND hwnd = CreateWindowExW(
         0, className, L"REALTIMEProject - Patchb@y",
         WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_MAXIMIZE, // always opens full screen
-        CW_USEDEFAULT, CW_USEDEFAULT, 1500, 620,
+        CW_USEDEFAULT, CW_USEDEFAULT, 1500, (g_showAudio && g_showMidi && g_midi) ? 820 : 620,
         parent, nullptr, wc.hInstance, nullptr
     );
+    if (hwnd) ShowWindow(hwnd, SW_SHOWMAXIMIZED); // never starts as a small window
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0)) {

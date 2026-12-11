@@ -1,5 +1,6 @@
 #define NOMINMAX
 #include "wasapi_engine.h"
+#include "exclusive_stream.h"
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <functiondiscoverykeys_devpkey.h>
@@ -85,6 +86,15 @@ private:
 };
 
 } // namespace
+
+void WasapiEngine::SetExclusive(bool on) {
+    const bool was = m_exclusive.exchange(on);
+    dbglog::Writef("engine: exclusive mode %s (was %s)", on ? "ON" : "OFF", was ? "on" : "off");
+    if (was != on) {
+        m_forceReopen.store(true);
+        RequestStreamsReopen();
+    }
+}
 
 void WasapiEngine::OnWindowsVolumeChanged(float v, bool muted) {
     if (m_masterMuted.load() != muted) {
@@ -530,6 +540,8 @@ struct StereoRingBuffer {
     size_t writePos = 0;
     size_t readPos[WasapiEngine::MAX_OUTPUTS] = {0};
     size_t countFrames[WasapiEngine::MAX_OUTPUTS] = {0};
+    bool primed[WasapiEngine::MAX_OUTPUTS] = {};
+    size_t underruns = 0;
 
     void Init(size_t frames) {
         capacityFrames = frames;
@@ -538,7 +550,9 @@ struct StereoRingBuffer {
         for (int o = 0; o < WasapiEngine::MAX_OUTPUTS; ++o) {
             readPos[o] = 0;
             countFrames[o] = 0;
+            primed[o] = false;
         }
+        underruns = 0;
     }
 
     void Push(const float* src, size_t frames) {
@@ -556,7 +570,26 @@ struct StereoRingBuffer {
         }
     }
 
-    void ReadForOutput(int outIdx, float* dst, size_t frames) {
+    // prime > 0: jitter buffer for outputs that pull tiny blocks (WASAPI
+    // Exclusive). Reading starts once `prime` frames are queued and, if the
+    // queue runs dry, waits to refill instead of mixing in scattered gaps.
+    void ReadForOutput(int outIdx, float* dst, size_t frames, size_t prime = 0) {
+        if (prime) {
+            bool silent = false;
+            if (!primed[outIdx]) {
+                if (countFrames[outIdx] >= prime) primed[outIdx] = true; else silent = true;
+            } else if (countFrames[outIdx] < frames) {
+                primed[outIdx] = false;
+                ++underruns;
+                silent = true;
+            }
+            if (silent) { std::fill_n(dst, frames * 2, 0.0f); return; }
+            if (countFrames[outIdx] > prime * 4) {   // drifted: bound the latency
+                const size_t drop = countFrames[outIdx] - prime * 2;
+                readPos[outIdx] = (readPos[outIdx] + drop) % capacityFrames;
+                countFrames[outIdx] -= drop;
+            }
+        }
         size_t avail = std::min(frames, countFrames[outIdx]);
         for (size_t i = 0; i < avail; ++i) {
             dst[i * 2] = data[readPos[outIdx] * 2];
@@ -573,6 +606,8 @@ struct StereoRingBuffer {
 
 struct ActiveCapture {
     IAudioClient* client = nullptr;
+    excl::Fmt fmt = excl::Fmt::F32;
+    bool exclusive = false;
     IAudioCaptureClient* capture = nullptr;
     int deviceIdx = -1;
     int channels = 2;   // Channel count of the format the client was initialized with
@@ -582,6 +617,8 @@ struct ActiveCapture {
 
 struct ActiveRender {
     IAudioClient* client = nullptr;
+    excl::Fmt fmt = excl::Fmt::F32;
+    bool exclusive = false;
     IAudioRenderClient* render = nullptr;
     UINT32 bufferFrames = 0;
     int deviceIdx = -1;
@@ -681,6 +718,8 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                     captures[i].deviceIdx = devIdx;
                     captures[i].offset = cfgOffset;
                     captures[i].channels = 2;
+                    captures[i].fmt = excl::Fmt::F32;
+                    captures[i].exclusive = false;
                     captures[i].ring.Init(masterRate / 5);
 
                     // Copy the device id under the lock (list may be refreshed concurrently)
@@ -702,7 +741,21 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                             if (SUCCEEDED(hrAct) && captures[i].client) {
                                 bool usedClient3 = false;
                                 bool opened = false;
-                                if (!isReturn) {
+                                // One strip per endpoint: exclusive allows a single client
+                                bool alone = cfgOffset == 0;
+                                for (int k = 0; k < numIn - 1; ++k)
+                                    if (k != i && m_inputs[k].inputDeviceIndex == devIdx) alone = false;
+                                if (m_exclusive.load() && !isReturn && !alone)
+                                    dbglog::Writef("openStreams: cap[%d] shared (endpoint used by more than one strip)", i);
+                                if (m_exclusive.load() && !isReturn && alone) {
+                                    const HRESULT hrX = excl::Open(pDev, &captures[i].client, masterRate, true,
+                                                                   captures[i].channels, captures[i].fmt);
+                                    opened = captures[i].exclusive = SUCCEEDED(hrX);
+                                    if (!opened) captures[i].fmt = excl::Fmt::F32;
+                                    dbglog::Writef("openStreams: cap[%d] exclusive %ls hr=0x%08lX", i,
+                                                   excl::Name(captures[i].fmt), hrX);
+                                }
+                                if (!isReturn && !opened && captures[i].client) {
                                     // Small-period capture for IN strips (user request:
                                     // ~48 samples @ 48 kHz). Most devices clamp to their
                                     // minimum shared period (typically ~3 ms); fall back to
@@ -737,7 +790,7 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                                         if (!usedClient3) c3->Release();
                                     }
                                 }
-                                if (!usedClient3) {
+                                if (!usedClient3 && !opened && captures[i].client) {
                                     DWORD flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
                                     if (isReturn) flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
                                     HRESULT hrInit = captures[i].client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, hnsInputDuration, 0, &wfx, nullptr);
@@ -788,6 +841,8 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                     renders[o].deviceIdx = devIdx;
                     renders[o].offset = cfgOffset;
                     renders[o].channels = 2;
+                    renders[o].fmt = excl::Fmt::F32;
+                    renders[o].exclusive = false;
 
                     std::wstring devId;
                     {
@@ -807,6 +862,19 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                                 // Multi-channel endpoints with a pair beyond the
                                 // first selected: initialize with the native mix
                                 // format and render into the selected pair slots.
+                                bool alone = cfgOffset == 0;
+                                for (int k = 0; k < numOut; ++k)
+                                    if (k != o && m_outputs[k].outputDeviceIndex == devIdx) alone = false;
+                                if (m_exclusive.load() && !alone)
+                                    dbglog::Writef("openStreams: rend[%d] shared (endpoint used by more than one strip)", o);
+                                if (m_exclusive.load() && alone) {
+                                    const HRESULT hrX = excl::Open(pDev, &renders[o].client, masterRate, false,
+                                                                   renders[o].channels, renders[o].fmt);
+                                    opened = renders[o].exclusive = SUCCEEDED(hrX);
+                                    if (!opened) renders[o].fmt = excl::Fmt::F32;
+                                    dbglog::Writef("openStreams: rend[%d] exclusive %ls hr=0x%08lX", o,
+                                                   excl::Name(renders[o].fmt), hrX);
+                                }
                                 if (cfgOffset > 0) {
                                     WAVEFORMATEX* mix = nullptr;
                                     if (SUCCEEDED(renders[o].client->GetMixFormat(&mix)) && mix) {
@@ -821,7 +889,7 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                                         CoTaskMemFree(mix);
                                     }
                                 }
-                                if (!opened) {
+                                if (!opened && renders[o].client) {
                                     DWORD flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
                                     HRESULT hrInit = renders[o].client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, hnsOutputDuration, 0, &wfx, nullptr);
                                     dbglog::Writef("openStreams: rend[%d] Initialize hr=0x%08lX", o, hrInit);
@@ -846,7 +914,13 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
         std::vector<float> tempIn(4096 * 2, 0.0f);
         std::vector<float> tempOut(4096 * 2, 0.0f);
         std::vector<float> tempAsio(4096 * 2, 0.0f);
+        std::vector<float> converted;
         auto lastBeat = std::chrono::steady_clock::now();
+        // Opening a stream in exclusive mode changes the endpoint format, and
+        // Windows reports that as a device change. Reacting to our own open
+        // would close and reopen everything in a loop (silence), so these
+        // notifications are ignored for a few seconds after every (re)open.
+        auto settleUntil = lastBeat + std::chrono::seconds(3);
         UINT32 lastMaster = 0;
         unsigned long long iterCount = 0;
         float maxPeakSinceBeat[MAX_INPUTS][2] = {};
@@ -868,6 +942,9 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                 for (int o = 0; o < numOut; ++o) if (renders[o].render) ++activeRends;
                 dbglog::Writef("engine heartbeat: iter=%llu in=%d out=%d activeCaps=%d activeRends=%d lastMaster=%u outWrites=%llu",
                                iterCount, numIn, numOut, activeCaps, activeRends, lastMaster, outWriteCount);
+                size_t underruns = 0;
+                for (int i = 0; i < numIn; ++i) underruns += captures[i].ring.underruns;
+                if (underruns) dbglog::Writef("  exclusive ring underruns so far: %zu", underruns);
                 for (int i = 0; i < numIn; ++i) {
                     if (maxPeakSinceBeat[i][0] > 0.01f || maxPeakSinceBeat[i][1] > 0.01f)
                         dbglog::Writef("  in[%d] maxPeak L=%.3f R=%.3f routed=%d%d%d%d",
@@ -901,10 +978,23 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
             }
             openStreams();
 
+            {
+                int open = 0, exclusive = 0;
+                for (int i = 0; i < numIn; ++i)
+                    if (captures[i].capture) { ++open; exclusive += captures[i].exclusive; }
+                for (int o = 0; o < numOut; ++o)
+                    if (renders[o].render) { ++open; exclusive += renders[o].exclusive; }
+                m_openStreams.store(open);
+                m_exclusiveStreams.store(exclusive);
+            }
+
             // Auto-heal: a device property/state change can leave open WASAPI
             // streams silently mute (e.g. toggling Spatial Sound). Tear every
             // stream down so openStreams() re-creates them from scratch.
-            if (m_streamsDirty.exchange(false)) {
+            const bool force = m_forceReopen.exchange(false);
+            if (m_streamsDirty.exchange(false) &&
+                (force || !(m_exclusive.load() && std::chrono::steady_clock::now() < settleUntil))) {
+                settleUntil = std::chrono::steady_clock::now() + std::chrono::seconds(3);
                 dbglog::Writef("auto-heal: device change detected, reopening all streams");
                 for (int i = 0; i < numIn; ++i) {
                     if (captures[i].client) captures[i].client->Stop();
@@ -960,8 +1050,13 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                             if (numFrames > 0) {
                                 if (tempIn.size() < numFrames * 2) tempIn.resize(numFrames * 2);
                                 if (!(flags & AUDCLNT_BUFFERFLAGS_SILENT) && pData) {
-                                    const float* src = reinterpret_cast<const float*>(pData);
                                     const int ch = (captures[i].channels >= 1) ? captures[i].channels : 2;
+                                    const float* src = reinterpret_cast<const float*>(pData);
+                                    if (captures[i].fmt != excl::Fmt::F32) {
+                                        converted.resize((size_t)numFrames * ch);
+                                        excl::ToFloat(pData, captures[i].fmt, converted.size(), converted.data());
+                                        src = converted.data();
+                                    }
                                     // Stereo pair selected for this strip inside
                                     // the endpoint's channel stream
                                     int off = captures[i].offset * 2;
@@ -1035,7 +1130,8 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                             std::fill_n(tempOut.begin(), toWrite * 2, 0.0f);
                             for (int i = 0; i < numIn; ++i) {
                                 if (m_inputs[i].routedTo[o] && captures[i].ring.countFrames[o] > 0) {
-                                    captures[i].ring.ReadForOutput(o, tempIn.data(), toWrite);
+                                    captures[i].ring.ReadForOutput(o, tempIn.data(), toWrite,
+                                                                   renders[o].exclusive ? 576 : 0);
                                     for (UINT32 f = 0; f < toWrite * 2; ++f) {
                                         tempOut[f] += tempIn[f];
                                     }
@@ -1076,14 +1172,15 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                                     // Multi-channel mix format: write the strip's
                                     // stereo pair into its channel slots, silence elsewhere
                                     const int dstOff = renders[o].offset * 2;
-                                    float* out = reinterpret_cast<float*>(pData);
-                                    std::fill_n(out, (size_t)toWrite * rch, 0.0f);
+                                    converted.assign((size_t)toWrite * rch, 0.0f);
+                                    float* out = converted.data();
                                     for (UINT32 f = 0; f < toWrite; ++f) {
                                         out[(size_t)f * rch + dstOff] = tempOut[f * 2];
                                         out[(size_t)f * rch + dstOff + 1] = tempOut[f * 2 + 1];
                                     }
+                                    excl::FromFloat(out, renders[o].fmt, converted.size(), pData);
                                 } else {
-                                    std::memcpy(pData, tempOut.data(), toWrite * 2 * sizeof(float));
+                                    excl::FromFloat(tempOut.data(), renders[o].fmt, (size_t)toWrite * 2, pData);
                                 }
                                 renders[o].render->ReleaseBuffer(toWrite, 0);
                                 ++outWriteCount;

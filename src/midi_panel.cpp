@@ -1,4 +1,5 @@
 #define NOMINMAX
+#include <algorithm>
 #include <windows.h>
 #include "midi_panel.h"
 #include "i18n.h"
@@ -13,6 +14,8 @@ constexpr int kStrips = kIn + kOut;
 constexpr uint64_t kLedHoldMs = 120;
 
 int g_selectedMidiIn = -1;   // IN jack waiting for its OUT
+int g_shownIn = kIn;          // strips on screen (the "+"/"-" buttons change them)
+int g_shownOut = kOut;
 
 struct Strip {
     RECT panel;
@@ -31,7 +34,9 @@ void Layout(const RECT& area, float s, Strip strips[kStrips]) {
     const int pad = (int)(8 * s);
 
     for (int i = 0; i < kStrips; ++i) {
-        const int x = area.left + marginX + i * stripW + (i >= kIn ? gap : 0);
+        // IN group hugs the left edge, OUT group the right edge
+        const int x = i < kIn ? area.left + marginX + i * stripW
+                              : area.right - marginX - (g_shownOut - (i - kIn)) * stripW;
         const int w = stripW - pad;
         Strip& st = strips[i];
         st.panel = { x, top, x + w, bottom };
@@ -42,10 +47,59 @@ void Layout(const RECT& area, float s, Strip strips[kStrips]) {
 }
 
 RECT GroupBox(const Strip* strips, int first, int count, float s) {
+    if (count < 1) count = 1;
     RECT box = strips[first].panel;
     box.right = strips[first + count - 1].panel.right;
     InflateRect(&box, (int)(10 * s), (int)(8 * s));
     return box;
+}
+
+// [+][-] on the top-right corner of each group box, like the audio mixer:
+// b[0],b[1] = IN add/remove, b[2],b[3] = OUT add/remove
+void GroupButtons(const Strip* strips, float s, RECT b[4]) {
+    const int bw = std::max(18, (int)(20 * s)), bh = std::max(14, (int)(16 * s));
+    const int pad = (int)(4 * s);
+    for (int g = 0; g < 2; ++g) {
+        const RECT box = g == 0 ? GroupBox(strips, 0, g_shownIn, s)
+                                : GroupBox(strips, kIn, g_shownOut, s);
+        b[g * 2 + 1] = { box.right - bw - pad, box.top - bh / 2, box.right - pad, box.top + bh / 2 };
+        b[g * 2] = b[g * 2 + 1];
+        OffsetRect(&b[g * 2], -(bw + pad), 0);
+    }
+}
+
+// Adds a strip (taking the first local port not used yet) or drops the last one
+void ChangeStripCount(MidiEngine& midi, bool input, bool add) {
+    int& shown = input ? g_shownIn : g_shownOut;
+    const int limit = input ? kIn : kOut;
+    if (add) {
+        if (shown >= limit) return;
+        const int idx = shown++;
+        const auto devs = input ? MidiEngine::ListInputDevices() : MidiEngine::ListOutputDevices();
+        for (const std::wstring& d : devs) {
+            bool used = false;
+            for (int k = 0; k < limit; ++k)
+                used |= input ? (midi.GetInputSource(k).type == MidiEngine::SourceType::Device &&
+                                 midi.GetInputSource(k).device == d)
+                              : midi.GetOutputDevice(k) == d;
+            if (d.empty() || used) continue;
+            if (input) midi.SetInputDevice(idx, d);
+            else midi.SetOutputDevice(idx, d);
+            break;
+        }
+    } else {
+        if (shown <= 1) return;
+        const int idx = --shown;
+        if (input) {
+            midi.SetInputNone(idx);
+            if (g_selectedMidiIn == idx) g_selectedMidiIn = -1;
+            for (int o = 0; o < kOut; ++o) midi.SetRoute(idx, o, false);
+        } else {
+            midi.SetOutputDevice(idx, L"");
+            for (int i = 0; i < kIn; ++i) midi.SetRoute(i, idx, false);
+        }
+    }
+    SaveMidiState(midi);
 }
 
 // One row per cable arriving at an OUT strip
@@ -56,10 +110,10 @@ struct RouteRow {
 
 std::vector<RouteRow> RouteRows(const MidiEngine& midi, const Strip strips[kStrips], float s) {
     std::vector<RouteRow> rows;
-    for (int out = 0; out < kOut; ++out) {
+    for (int out = 0; out < g_shownOut; ++out) {
         const Strip& st = strips[kIn + out];
         int count = 0;
-        for (int in = 0; in < kIn; ++in) count += midi.IsRouted(in, out);
+        for (int in = 0; in < g_shownIn; ++in) count += midi.IsRouted(in, out);
         if (!count) continue;
         // Stacked on top of MUTE, growing upwards as cables are added
         const int top = st.jack.y + (int)(17 * s);
@@ -68,7 +122,7 @@ std::vector<RouteRow> RouteRows(const MidiEngine& midi, const Strip strips[kStri
         const int left = st.panel.left + (int)(5 * s);
         const int right = st.panel.right - (int)(5 * s);
         int y = bottom - rowH * count;
-        for (int in = 0; in < kIn; ++in) {
+        for (int in = 0; in < g_shownIn; ++in) {
             if (!midi.IsRouted(in, out)) continue;
             RouteRow r = { in, out };
             const int b = y + rowH - 2;
@@ -232,20 +286,85 @@ void SaveMidiState(const MidiEngine& midi) {
         PutString(key, L"Out" + std::to_wstring(o + 1), midi.GetOutputDevice(o));
         if (midi.IsOutputMuted(o)) outMute |= 1u << o;
     }
+    PutDword(key, L"ShownIn", g_shownIn);
+    PutDword(key, L"ShownOut", g_shownOut);
     PutDword(key, L"Routes", routes);
     PutDword(key, L"InMute", inMute);
     PutDword(key, L"OutMute", outMute);
     RegCloseKey(key);
 }
 
+// Local MIDI ports of this computer fill the empty strips by themselves and
+// get cabled to every output that is not the same device (no feedback loops).
+static void AutoFillLocalPorts(MidiEngine& midi) {
+    const auto inDevs = MidiEngine::ListInputDevices();
+    const auto outDevs = MidiEngine::ListOutputDevices();
+    std::vector<std::wstring> usedIn, usedOut;
+    for (int i = 0; i < kIn; ++i) {
+        const MidiEngine::Source s = midi.GetInputSource(i);
+        if (s.type == MidiEngine::SourceType::Device) usedIn.push_back(s.device);
+    }
+    for (int o = 0; o < kOut; ++o) usedOut.push_back(midi.GetOutputDevice(o));
+    auto has = [](const std::vector<std::wstring>& v, const std::wstring& n) {
+        return std::find(v.begin(), v.end(), n) != v.end();
+    };
+
+    std::vector<int> newIn;
+    size_t next = 0;
+    for (int i = 0; i < g_shownIn && next < inDevs.size(); ++i) {
+        if (midi.GetInputSource(i).type != MidiEngine::SourceType::None) continue;
+        while (next < inDevs.size() && (inDevs[next].empty() || has(usedIn, inDevs[next]))) ++next;
+        if (next >= inDevs.size()) break;
+        midi.SetInputDevice(i, inDevs[next]);
+        usedIn.push_back(inDevs[next]);
+        newIn.push_back(i);
+    }
+    std::vector<int> newOut;
+    next = 0;
+    for (int o = 0; o < g_shownOut && next < outDevs.size(); ++o) {
+        if (!midi.GetOutputDevice(o).empty()) continue;
+        while (next < outDevs.size() && (outDevs[next].empty() || has(usedOut, outDevs[next]))) ++next;
+        if (next >= outDevs.size()) break;
+        midi.SetOutputDevice(o, outDevs[next]);
+        usedOut.push_back(outDevs[next]);
+        newOut.push_back(o);
+    }
+    for (int i : newIn)
+        for (int o = 0; o < kOut; ++o) {
+            const std::wstring out = midi.GetOutputDevice(o);
+            if (!out.empty() && out != midi.GetInputSource(i).device) midi.SetRoute(i, o, true);
+        }
+    for (int o : newOut)
+        for (int i = 0; i < kIn; ++i) {
+            const MidiEngine::Source s = midi.GetInputSource(i);
+            if (s.type == MidiEngine::SourceType::Device && s.device != midi.GetOutputDevice(o))
+                midi.SetRoute(i, o, true);
+        }
+}
+
+// Shows only the strips that have something on them (at least 2 IN, 1 OUT)
+static void ShrinkToUsed(const MidiEngine& midi) {
+    int in = 2, out = 1;
+    for (int i = 0; i < kIn; ++i)
+        if (midi.GetInputSource(i).type != MidiEngine::SourceType::None) in = std::max(in, i + 1);
+    for (int o = 0; o < kOut; ++o)
+        if (!midi.GetOutputDevice(o).empty()) out = std::max(out, o + 1);
+    g_shownIn = in;
+    g_shownOut = out;
+}
+
 void LoadMidiState(MidiEngine& midi) {
     HKEY key;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, kStateKey, 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) {
-        // First run: the two network lines on IN 1 and IN 2
+        // First run: the two network lines on IN 1 and IN 2, then the local ports
         midi.SetInputNetwork(0, 0);
         midi.SetInputNetwork(1, 1);
+        g_shownIn = kIn; g_shownOut = kOut;
+        AutoFillLocalPorts(midi);
+        ShrinkToUsed(midi);
         return;
     }
+    const DWORD shownIn = GetDword(key, L"ShownIn"), shownOut = GetDword(key, L"ShownOut");
     const DWORD routes = GetDword(key, L"Routes");
     const DWORD inMute = GetDword(key, L"InMute");
     const DWORD outMute = GetDword(key, L"OutMute");
@@ -268,6 +387,13 @@ void LoadMidiState(MidiEngine& midi) {
         }
     }
     RegCloseKey(key);
+    if (shownIn >= 1 && shownIn <= (DWORD)kIn && shownOut >= 1 && shownOut <= (DWORD)kOut) {
+        g_shownIn = (int)shownIn;      // saved layout
+        g_shownOut = (int)shownOut;
+    } else {                           // saved by an older version: no counts yet
+        ShrinkToUsed(midi);
+    }
+    AutoFillLocalPorts(midi);
 }
 
 void DrawMidiPanel(Graphics& g, const RECT& area, float s, MidiEngine& midi,
@@ -277,13 +403,20 @@ void DrawMidiPanel(Graphics& g, const RECT& area, float s, MidiEngine& midi,
     const ThemePalette pal = CurrentPalette();
     SolidBrush textWhite(Color(255, 232, 236, 242));
 
-    DrawGroupPanel(g, GroupBox(strips, 0, kIn, s), s);
-    DrawGroupPanel(g, GroupBox(strips, kIn, kOut, s), s);
+    DrawGroupPanel(g, GroupBox(strips, 0, g_shownIn, s), s);
+    DrawGroupPanel(g, GroupBox(strips, kIn, g_shownOut, s), s);
+    {
+        RECT b[4];
+        GroupButtons(strips, s, b);
+        const wchar_t* label[4] = { L"+", L"-", L"+", L"-" };
+        for (int k = 0; k < 4; ++k) DrawSmallButton(g, b[k], label[k], *fonts.btn, textWhite, s);
+    }
 
     const uint64_t now = GetTickCount64();
     for (int i = 0; i < kStrips; ++i) {
         const bool isInput = i < kIn;
         const int idx = isInput ? i : i - kIn;
+        if (idx >= (isInput ? g_shownIn : g_shownOut)) continue;
         const Strip& st = strips[i];
         const int w = st.panel.right - st.panel.left;
         const int h = st.panel.bottom - st.panel.top;
@@ -325,8 +458,8 @@ void DrawMidiPanel(Graphics& g, const RECT& area, float s, MidiEngine& midi,
         Color(255, 235, 87, 87), pal.cableIn2, Color(255, 242, 201, 76),
         Color(255, 39, 174, 96), Color(255, 47, 128, 237), pal.cableIn6
     };
-    for (int in = 0; in < kIn; ++in)
-        for (int out = 0; out < kOut; ++out)
+    for (int in = 0; in < g_shownIn; ++in)
+        for (int out = 0; out < g_shownOut; ++out)
             if (midi.IsRouted(in, out))
                 DrawCable(g, strips[in].jack, strips[kIn + out].jack, base[in]);
 
@@ -355,6 +488,15 @@ void DrawMidiPanel(Graphics& g, const RECT& area, float s, MidiEngine& midi,
 void MidiPanelClick(HWND hwnd, POINT pt, const RECT& area, float s, MidiEngine& midi) {
     Strip strips[kStrips];
     Layout(area, s, strips);
+    {
+        RECT b[4];
+        GroupButtons(strips, s, b);
+        for (int k = 0; k < 4; ++k)
+            if (PtInRect(&b[k], pt)) {
+                ChangeStripCount(midi, k < 2, k % 2 == 0);
+                return;
+            }
+    }
     for (const RouteRow& r : RouteRows(midi, strips, s)) {
         if (!PtInRect(&r.row, pt)) continue;
         const bool filtered = midi.IsRouteFiltered(r.in, r.out);
@@ -373,6 +515,7 @@ void MidiPanelClick(HWND hwnd, POINT pt, const RECT& area, float s, MidiEngine& 
     for (int i = 0; i < kStrips; ++i) {
         const bool isInput = i < kIn;
         const int idx = isInput ? i : i - kIn;
+        if (idx >= (isInput ? g_shownIn : g_shownOut)) continue;
         const Strip& st = strips[i];
 
         if (PtInRect(&st.deviceBtn, pt)) {

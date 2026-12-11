@@ -157,6 +157,14 @@ public:
     bool IsMasterMuted() const { return m_masterMuted.load(); }
     void SetMasterMuted(bool m) { m_masterMuted.store(m); }
 
+    // WASAPI Exclusive for the whole engine (MASTER switch). Endpoints that
+    // refuse it, shared by several strips, and the Return loopback stay shared.
+    // A mode change always reopens, even right after another reopen
+    void SetExclusive(bool on);
+    bool Exclusive() const { return m_exclusive.load(); }
+    int ExclusiveStreams() const { return m_exclusiveStreams.load(); }
+    int OpenStreams() const { return m_openStreams.load(); }
+
     bool Start(uint32_t sampleRate, uint32_t bufferFrames);
     void Stop();
     bool IsRunning() const { return m_running.load(); }
@@ -199,6 +207,10 @@ private:
     std::array<AsioBridgeRing, MAX_OUTPUTS> m_asioOut;
     std::atomic<bool> m_running{false};
     std::atomic<bool> m_streamsDirty{false};
+    std::atomic<bool> m_exclusive{true};   // always on; a device that refuses it stays shared
+    std::atomic<bool> m_forceReopen{false};
+    std::atomic<int> m_exclusiveStreams{0};
+    std::atomic<int> m_openStreams{0};
     std::atomic<float> m_masterGain{0.8f};
     std::atomic<bool> m_masterMuted{false};
     std::thread m_audioThread;
