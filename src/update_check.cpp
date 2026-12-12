@@ -103,7 +103,7 @@ bool HttpsGet(const wchar_t* host, const wchar_t* path, std::string& body) {
                 }
                 ok = true;
             } else {
-                dbglog::Writef("update: HTTP status %lu (repo private ou sem releases?)", status);
+                dbglog::Errorf("update: HTTP status %lu (repo private ou sem releases?)", status);
             }
         }
     }
@@ -172,7 +172,7 @@ bool HttpsDownloadToFile(const wchar_t* host, const wchar_t* path,
                     }
                 }
             } else {
-                dbglog::Writef("update: asset HTTP status %lu (release sem asset?)", status);
+                dbglog::Errorf("update: asset HTTP status %lu (release sem asset?)", status);
             }
         }
     }
@@ -227,7 +227,7 @@ static void RunUpdateCheck(bool force, bool& online, bool& haveRemote, int remot
             haveRemote = LatestTagFromJson(body, remote);
             if (!haveRemote) dbglog::Writef("update: latest release has no version tag");
         } else {
-            dbglog::Writef("update: could not reach GitHub (offline?)");
+            dbglog::Errorf("update: could not reach GitHub (offline?)");
         }
     }
 
@@ -294,7 +294,7 @@ void BeginSelfUpdate(HWND notifyWnd, const int ver[3]) {
     std::thread([v]() {
         std::wstring file;
         if (!DownloadUpdateInstaller(v, file)) {
-            dbglog::Writef("update: download failed");
+            dbglog::Errorf("update: download failed");
             if (g_notifyWnd) PostMessageW(g_notifyWnd, WM_APP_UPDATE_FAILED, 0, 0);
             return;
         }

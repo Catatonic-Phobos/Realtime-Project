@@ -347,7 +347,7 @@ bool AsioMixerDriver::AttachBridge() {
             wchar_t exePath[MAX_PATH];
             GetTrayExePath(exePath, MAX_PATH);
             if (!exePath[0]) {
-                dbglog::Writef("AttachBridge: cannot resolve PatchbayTray.exe path");
+                dbglog::Errorf("AttachBridge: cannot resolve PatchbayTray.exe path");
                 return false;
             }
             dbglog::Writef("AttachBridge: launching %ls", exePath);
@@ -357,7 +357,7 @@ bool AsioMixerDriver::AttachBridge() {
             if (!CreateProcessW(exePath, nullptr, nullptr, nullptr, FALSE,
                                 DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
                                 nullptr, nullptr, &si, &pi)) {
-                dbglog::Writef("AttachBridge: CreateProcess failed gle=%lu", GetLastError());
+                dbglog::Errorf("AttachBridge: CreateProcess failed gle=%lu", GetLastError());
                 return false;
             }
             CloseHandle(pi.hThread);
@@ -367,7 +367,7 @@ bool AsioMixerDriver::AttachBridge() {
                 TryConnectPipe(&m_pipe);
             }
             if (m_pipe == INVALID_HANDLE_VALUE) {
-                dbglog::Writef("AttachBridge: tray pipe never appeared");
+                dbglog::Errorf("AttachBridge: tray pipe never appeared");
                 return false;
             }
         }
@@ -387,7 +387,7 @@ bool AsioMixerDriver::AttachBridge() {
             outCount = (int)q.outputCount;
             dbglog::Writef("AttachBridge: tray reports in=%d out=%d strips", inCount, outCount);
         } else {
-            dbglog::Writef("AttachBridge: query failed, using defaults in=%d out=%d", inCount, outCount);
+            dbglog::Errorf("AttachBridge: query failed, using defaults in=%d out=%d", inCount, outCount);
         }
     }
 
@@ -401,12 +401,12 @@ bool AsioMixerDriver::AttachBridge() {
     m_mapFile = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE,
                                    0, sizeof(BridgeLayout), m_shmName.c_str());
     if (!m_mapFile) {
-        dbglog::Writef("AttachBridge: CreateFileMapping failed gle=%lu", GetLastError());
+        dbglog::Errorf("AttachBridge: CreateFileMapping failed gle=%lu", GetLastError());
         return false;
     }
     m_bridge = static_cast<BridgeLayout*>(MapViewOfFile(m_mapFile, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(BridgeLayout)));
     if (!m_bridge) {
-        dbglog::Writef("AttachBridge: MapViewOfFile failed gle=%lu", GetLastError());
+        dbglog::Errorf("AttachBridge: MapViewOfFile failed gle=%lu", GetLastError());
         CloseHandle(m_mapFile); m_mapFile = nullptr;
         return false;
     }
@@ -430,13 +430,13 @@ bool AsioMixerDriver::AttachBridge() {
         pkt.outputCount = m_bridge->outputCount;
         wcsncpy(pkt.shmName, m_shmName.c_str(), 159);
         if (!SendPacket(m_pipe, pkt)) {
-            dbglog::Writef("AttachBridge: ATTACH send failed gle=%lu", GetLastError());
+            dbglog::Errorf("AttachBridge: ATTACH send failed gle=%lu", GetLastError());
             DetachBridge();
             return false;
         }
         PipePacket reply = {};
         if (!ReadPacket(m_pipe, reply)) {
-            dbglog::Writef("AttachBridge: ATTACH read failed gle=%lu", GetLastError());
+            dbglog::Errorf("AttachBridge: ATTACH read failed gle=%lu", GetLastError());
             DetachBridge();
             return false;
         }
@@ -455,12 +455,12 @@ bool AsioMixerDriver::AttachBridge() {
             dbglog::Writef("AttachBridge: counts changed, retrying with in=%d out=%d", inCount, outCount);
             continue;
         }
-        dbglog::Writef("AttachBridge: ATTACH rejected (msg=%u ok=%u)", reply.msg, reply.ok);
+        dbglog::Errorf("AttachBridge: ATTACH rejected (msg=%u ok=%u)", reply.msg, reply.ok);
         DetachBridge();
         return false;
     }
     if (!attached) {
-        dbglog::Writef("AttachBridge: giving up after retries");
+        dbglog::Errorf("AttachBridge: giving up after retries");
         DetachBridge();
         return false;
     }
@@ -625,7 +625,7 @@ void AsioMixerDriver::StreamingLoop() {
         } else if (++stallBlocks >= 150 && clock::now() - lastReattachAttempt > std::chrono::seconds(3)) {
             lastReattachAttempt = clock::now();
             stallBlocks = 0;
-            dbglog::Writef("StreamingLoop: bridge stalled (pump gone), re-attaching");
+            dbglog::Errorf("StreamingLoop: bridge stalled (pump gone), re-attaching");
             DetachBridge();
             if (AttachBridge()) {
                 const int nIn = (m_bridge->inputCount > 0 && m_bridge->inputCount <= kMaxBridgeInputs)
@@ -637,7 +637,7 @@ void AsioMixerDriver::StreamingLoop() {
                 lastPumpWrite = pumpBeat();
                 dbglog::Writef("StreamingLoop: re-attached to host");
             } else {
-                dbglog::Writef("StreamingLoop: re-attach failed, will retry");
+                dbglog::Errorf("StreamingLoop: re-attach failed, will retry");
             }
         }
     }

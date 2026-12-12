@@ -118,7 +118,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     if (msg == WM_APP_UPDATE_FAILED) {
         ShowTrayBalloon(TR(T_BalloonTitle), TR(T_BalloonDlFailed));
-        dbglog::Writef("tray: update download failed");
+        dbglog::Errorf("tray: update download failed");
         return 0;
     }
     if (msg == WM_DESTROY) {

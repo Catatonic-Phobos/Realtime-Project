@@ -311,6 +311,7 @@ void WasapiEngine::RefreshDevices() {
         m_inputDevices = std::move(inputs);
         m_outputDevices = std::move(outputs);
     }
+    EnforceVbStrips();
     // Prune strips whose endpoint no longer exists (descending: removal shifts indices)
     for (int i = (int)deadIn.size() - 1; i >= 0; --i) {
         dbglog::Writef("auto: IN strip %d removed (endpoint vanished)", deadIn[i]);
@@ -320,6 +321,21 @@ void WasapiEngine::RefreshDevices() {
         dbglog::Writef("auto: OUT strip %d removed (endpoint vanished)", deadOut[o]);
         RemoveOutputStrip(deadOut[o]);
     }
+}
+
+void WasapiEngine::EnforceVbStrips() {
+    int vi = -1, vo = -1;
+    {
+        std::lock_guard<std::mutex> lk(m_devicesMutex);
+        for (size_t i = 0; i < m_inputDevices.size() && vi < 0; ++i)
+            if (m_inputDevices[i].name.find(L"VB-Audio Virtual Cable") != std::wstring::npos) vi = (int)i;
+        for (size_t o = 0; o < m_outputDevices.size() && vo < 0; ++o)
+            if (m_outputDevices[o].name.find(L"VB-Audio Virtual Cable") != std::wstring::npos) vo = (int)o;
+    }
+    m_vbIn.store(vi);
+    m_vbOut.store(vo);
+    if (vi >= 0 && m_numInputs.load() >= 2) { m_inputs[0].inputDeviceIndex = vi; m_inputs[0].channelOffset = 0; }
+    if (vo >= 0 && m_numOutputs.load() >= 1) { m_outputs[0].outputDeviceIndex = vo; m_outputs[0].channelOffset = 0; }
 }
 
 std::vector<AudioDeviceInfo> WasapiEngine::GetInputDevices() const {
@@ -444,9 +460,32 @@ void WasapiEngine::DeviceWatcherLoop() {
         for (const auto& d : m_inputDevices) lastIn.push_back(d.id);
         for (const auto& d : m_outputDevices) lastOut.push_back(d.id);
     }
+    unsigned long long lastStarved = 0, lastGlitch = 0;
+    ULONGLONG lastReport = GetTickCount64();
+    const std::wstring dumpFlag = dbglog::TempPath(L"patchbay_dump.flag");
     while (m_watcherRun.load()) {
         Sleep(2500);
         if (!m_watcherRun.load()) break;
+        // Audio health: only a real problem is written, and at most every 10 s
+        {
+            const unsigned long long st = m_statStarved.load(std::memory_order_relaxed);
+            const unsigned long long gl = m_statGlitch.load(std::memory_order_relaxed);
+            const ULONGLONG now = GetTickCount64();
+            if ((st > lastStarved || gl >= lastGlitch + 10) && now - lastReport >= 10000) {
+                dbglog::Errorf("audio health: output buffer empty +%llu, capture discontinuities +%llu in the last %llu s "
+                               "(in0 %llu in1 %llu in2 %llu in3 %llu total; longest engine pause %.1f ms)",
+                               st - lastStarved, gl - lastGlitch, (now - lastReport) / 1000,
+                               m_statGlitchIn[0].load(), m_statGlitchIn[1].load(), m_statGlitchIn[2].load(),
+                               m_statGlitchIn[3].load(), m_statGapUs.load() / 1000.0);
+                lastStarved = st; lastGlitch = gl; lastReport = now;
+            } else if (st == lastStarved && gl < lastGlitch + 10 && now - lastReport >= 10000) {
+                lastGlitch = gl; lastReport = now;     // quiet period: forget isolated glitches
+            }
+        }
+        if (GetFileAttributesW(dumpFlag.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            DeleteFileW(dumpFlag.c_str());
+            m_dumpRequest.store(true);
+        }
         std::vector<AudioDeviceInfo> ins, outs;
         EnumerateEndpoints(eCapture, true, ins);
         EnumerateEndpoints(eRender, false, outs);
@@ -612,6 +651,7 @@ struct ActiveCapture {
     int deviceIdx = -1;
     int channels = 2;   // Channel count of the format the client was initialized with
     int offset = 0;     // Active stereo pair inside the stream (channelOffset * 2 = first channel)
+    bool aloneAtOpen = true;   // whether no other strip shared this endpoint when it was opened
     StereoRingBuffer ring;
 };
 
@@ -624,6 +664,7 @@ struct ActiveRender {
     int deviceIdx = -1;
     int channels = 2;   // Channel count of the format the client was initialized with
     int offset = 0;     // Active stereo pair inside the stream
+    bool aloneAtOpen = true;
 };
 
 static WAVEFORMATEX MakeFloatStereoFormat(uint32_t sampleRate) {
@@ -635,6 +676,26 @@ static WAVEFORMATEX MakeFloatStereoFormat(uint32_t sampleRate) {
     wfx.nBlockAlign = (wfx.nChannels * wfx.wBitsPerSample) / 8;
     wfx.nAvgBytesPerSec = wfx.nSamplesPerSec * wfx.nBlockAlign;
     return wfx;
+}
+
+// Diagnostic recorder: while %TEMP%\patchbay_dump.flag exists at a heartbeat, the
+// Return capture and the first OUT's final mix are kept for 10 s and written
+// as float WAVs, so a defect can be traced to where it is born.
+static void WriteFloatWav(const std::wstring& path, const std::vector<float>& d, size_t frames, uint32_t rate) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return;
+    const uint32_t bytes = (uint32_t)(frames * 2 * sizeof(float));
+#pragma pack(push, 1)
+    struct {
+        char riff[4]; uint32_t size; char wave[4]; char fmt[4]; uint32_t fmtSize;
+        uint16_t tag, ch; uint32_t rate, byteRate; uint16_t align, bits; char data[4]; uint32_t dataSize;
+    } hd = { {'R','I','F','F'}, 36 + bytes, {'W','A','V','E'}, {'f','m','t',' '}, 16,
+             3, 2, rate, rate * 8, 8, 32, {'d','a','t','a'}, bytes };
+#pragma pack(pop)
+    DWORD w = 0;
+    WriteFile(h, &hd, sizeof(hd), &w, nullptr);
+    WriteFile(h, d.data(), bytes, &w, nullptr);
+    CloseHandle(h);
 }
 
 bool WasapiEngine::ReadTap(float* dst, size_t n) const {
@@ -693,6 +754,16 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
             if (!pEnum) return;
             const int numIn = m_numInputs.load(std::memory_order_relaxed);
             const int numOut = m_numOutputs.load(std::memory_order_relaxed);
+            // IN 1 / OUT 1 stay on the VB-Cable (a loaded patch or the GUI can not move them)
+            {
+                const int vbIn = m_vbIn.load(std::memory_order_relaxed), vbOut = m_vbOut.load(std::memory_order_relaxed);
+                if (vbIn >= 0 && numIn >= 2 && (m_inputs[0].inputDeviceIndex != vbIn || m_inputs[0].channelOffset != 0)) {
+                    m_inputs[0].inputDeviceIndex = vbIn; m_inputs[0].channelOffset = 0;
+                }
+                if (vbOut >= 0 && numOut >= 1 && (m_outputs[0].outputDeviceIndex != vbOut || m_outputs[0].channelOffset != 0)) {
+                    m_outputs[0].outputDeviceIndex = vbOut; m_outputs[0].channelOffset = 0;
+                }
+            }
             // Release captures/renders beyond the active strip count
             // (strips were removed while the engine was running)
             for (int i = numIn; i < MAX_INPUTS; ++i) {
@@ -719,7 +790,15 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                 const int cfgOffset = (m_inputs[i].channelOffset > 0) ? m_inputs[i].channelOffset : 0;
                 // The Return strip captures the LOOPBACK of a render (output) device
                 const bool isReturn = (i == numIn - 1);
-                if (devIdx != captures[i].deviceIdx || cfgOffset != captures[i].offset) {
+                // Sharing an endpoint with another strip decides exclusive vs shared:
+                // when that changes, the strip has to be opened again.
+                bool aloneNow = cfgOffset == 0;
+                if (isReturn) aloneNow = true;
+                else for (int k = 0; k < numIn - 1; ++k)
+                    if (k != i && m_inputs[k].inputDeviceIndex == devIdx) aloneNow = false;
+                if (devIdx != captures[i].deviceIdx || cfgOffset != captures[i].offset ||
+                    (devIdx >= 0 && aloneNow != captures[i].aloneAtOpen)) {
+                    captures[i].aloneAtOpen = aloneNow;
                     if (captures[i].client) captures[i].client->Stop();
                     if (captures[i].capture) { captures[i].capture->Release(); captures[i].capture = nullptr; }
                     if (captures[i].client) { captures[i].client->Release(); captures[i].client = nullptr; }
@@ -829,20 +908,42 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                                     HRESULT hrSvc = captures[i].client->GetService(__uuidof(IAudioCaptureClient), (void**)&captures[i].capture);
                                     HRESULT hrStart = captures[i].client->Start();
                                     dbglog::Writef("openStreams: cap[%d] GetService hr=0x%08lX Start hr=0x%08lX", i, hrSvc, hrStart);
+                                    if (isReturn) {
+                                        WAVEFORMATEX* nm = nullptr;
+                                        if (SUCCEEDED(captures[i].client->GetMixFormat(&nm)) && nm) {
+                                            dbglog::Writef("openStreams: cap[%d] endpoint mix format %lu Hz, %d ch, %d bit (we capture at %u Hz)",
+                                                           i, nm->nSamplesPerSec, nm->nChannels, nm->wBitsPerSample, masterRate);
+                                            CoTaskMemFree(nm);
+                                        }
+                                    }
                                 }
                             }
                             pDev->Release();
                         } else {
-                            dbglog::Writef("openStreams: cap[%d] GetDevice FAILED hr=0x%08lX", i, hrGet);
+                            dbglog::Errorf("openStreams: cap[%d] GetDevice FAILED hr=0x%08lX", i, hrGet);
                         }
                     }
                 }
             }
 
+            // Pass 0 reopens the strips whose device, pair or sharing changed.
+            // Pass 1 gives a second try to strips that ended up without a stream
+            // (the endpoint may have been held by a strip that was reopened later).
+            bool reopenedAny = false;
+            for (int pass = 0; pass < 2; ++pass) {
+            if (pass == 1 && !reopenedAny) break;
             for (int o = 0; o < numOut; ++o) {
                 int devIdx = m_outputs[o].outputDeviceIndex;
                 const int cfgOffset = (m_outputs[o].channelOffset > 0) ? m_outputs[o].channelOffset : 0;
-                if (devIdx != renders[o].deviceIdx || cfgOffset != renders[o].offset) {
+                bool aloneNow = cfgOffset == 0;
+                for (int k = 0; k < numOut; ++k)
+                    if (k != o && m_outputs[k].outputDeviceIndex == devIdx) aloneNow = false;
+                const bool changed = devIdx != renders[o].deviceIdx || cfgOffset != renders[o].offset ||
+                                     (devIdx >= 0 && aloneNow != renders[o].aloneAtOpen);
+                const bool retry = pass == 1 && devIdx >= 0 && !renders[o].render;
+                if (pass == 0 ? changed : retry) {
+                    if (pass == 0) reopenedAny = true;
+                    renders[o].aloneAtOpen = aloneNow;
                     if (renders[o].client) renders[o].client->Stop();
                     if (renders[o].render) { renders[o].render->Release(); renders[o].render = nullptr; }
                     if (renders[o].client) { renders[o].client->Release(); renders[o].client = nullptr; }
@@ -912,11 +1013,12 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                             }
                             pDev->Release();
                         } else {
-                            dbglog::Writef("openStreams: rend[%d] GetDevice FAILED hr=0x%08lX", o, hrGet);
+                            dbglog::Errorf("openStreams: rend[%d] GetDevice FAILED hr=0x%08lX", o, hrGet);
                         }
                     }
                 }
             }
+            }   // pass
         };
 
         std::vector<float> tempIn(4096 * 2, 0.0f);
@@ -924,6 +1026,13 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
         std::vector<float> tempAsio(4096 * 2, 0.0f);
         std::vector<float> converted;
         std::vector<float> eqTmp;
+        // diagnostic recorder state (see WriteFloatWav)
+        constexpr size_t kDumpFrames = 480000;   // 10 s at 48 kHz
+        bool dumpActive = false;
+        size_t dumpRetPos = 0, dumpOutPos = 0;
+        ULONGLONG dumpStart = 0;
+        std::vector<float> dumpRet, dumpOut;
+        const std::wstring dumpDir = dbglog::TempPath(L"");
         EqState eqIn[MAX_INPUTS], eqOut[MAX_OUTPUTS];
         auto lastBeat = std::chrono::steady_clock::now();
         // Opening a stream in exclusive mode changes the endpoint format, and
@@ -941,14 +1050,58 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
         unsigned long long devStarved[MAX_OUTPUTS] = {};   // output buffer found empty
         unsigned long long capGlitch[MAX_INPUTS] = {};     // capture discontinuities
 
+        LARGE_INTEGER qpcFreq, qpcPrev = {};
+        QueryPerformanceFrequency(&qpcFreq);
+        unsigned maxGapUs = 0;
+        unsigned long long lastFailMask = 0;   // strips whose device could not be opened (logged on change only)
         while (m_running.load()) {
             ++iterCount;
+            {   // pause since the previous turn (no I/O, two cheap calls)
+                LARGE_INTEGER now; QueryPerformanceCounter(&now);
+                if (qpcPrev.QuadPart) {
+                    const unsigned gap = (unsigned)((now.QuadPart - qpcPrev.QuadPart) * 1000000 / qpcFreq.QuadPart);
+                    if (gap > maxGapUs) maxGapUs = gap;
+                }
+                qpcPrev = now;
+            }
             // Active strip counts, re-read every iteration so strip
             // add/remove from the GUI is picked up immediately.
             const int numIn = m_numInputs.load(std::memory_order_relaxed);
             const int numOut = m_numOutputs.load(std::memory_order_relaxed);
+            // Diagnostic recorder: requested by the watcher thread; the files are
+            // written by a short-lived thread, never from here.
+            if (!dumpActive && m_dumpRequest.load(std::memory_order_relaxed)) {
+                m_dumpRequest.store(false);
+                dumpRet.assign(kDumpFrames * 2, 0.0f);
+                dumpOut.assign(kDumpFrames * 2, 0.0f);
+                dumpRetPos = dumpOutPos = 0;
+                dumpStart = GetTickCount64();
+                dumpActive = true;
+            }
+            if (dumpActive && (GetTickCount64() - dumpStart > 12000 ||
+                               (dumpRetPos >= kDumpFrames && dumpOutPos >= kDumpFrames))) {
+                dumpActive = false;
+                std::thread([dir = dumpDir, a = std::move(dumpRet), b = std::move(dumpOut),
+                             ra = std::max<size_t>(dumpRetPos, 1), rb = std::max<size_t>(dumpOutPos, 1), masterRate]() {
+                    WriteFloatWav(dir + L"patchbay_dump_return.wav", a, ra, masterRate);
+                    WriteFloatWav(dir + L"patchbay_dump_out1.wav", b, rb, masterRate);
+                }).detach();
+                dumpRet = std::vector<float>();
+                dumpOut = std::vector<float>();
+            }
             if (std::chrono::steady_clock::now() - lastBeat > std::chrono::seconds(2)) {
                 lastBeat = std::chrono::steady_clock::now();
+                {
+                    unsigned long long st = 0, gl = 0;
+                    for (int o = 0; o < numOut; ++o) st += devStarved[o];
+                    for (int i = 0; i < numIn; ++i) gl += capGlitch[i];
+                    m_statStarved.store(st, std::memory_order_relaxed);
+                    m_statGlitch.store(gl, std::memory_order_relaxed);
+                    for (int i = 0; i < numIn; ++i) m_statGlitchIn[i].store(capGlitch[i], std::memory_order_relaxed);
+                    m_statGapUs.store(maxGapUs, std::memory_order_relaxed);
+                    maxGapUs = 0;
+                }
+              if (dbglog::Verbose()) {   // the trace below is verbose-only: no disk I/O by default
                 int activeCaps = 0, activeRends = 0;
                 for (int i = 0; i < numIn; ++i) if (captures[i].capture) ++activeCaps;
                 for (int o = 0; o < numOut; ++o) if (renders[o].render) ++activeRends;
@@ -991,6 +1144,7 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                         dbglog::Writef("  dawOut[%d] popped=%llu pending=%zu (frames returned by DAW)", o, asioPopSinceBeat[o], pend);
                     asioPopSinceBeat[o] = 0;
                 }
+              }
             }
             openStreams();
 
@@ -1001,6 +1155,25 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                 for (int o = 0; o < numOut; ++o)
                     if (renders[o].render) { ++open; exclusive += renders[o].exclusive; }
                 m_openStreams.store(open);
+                // Report a strip whose device could not be opened once, when the set
+                // of failing strips changes. This block runs every turn of the loop:
+                // it must never write to disk on each pass.
+                {
+                    unsigned long long failMask = 0;
+                    for (int i = 0; i < numIn - 1 && i < 32; ++i)
+                        if (m_inputs[i].inputDeviceIndex >= 0 && !captures[i].capture) failMask |= 1ull << i;
+                    for (int o = 0; o < numOut && o < 32; ++o)
+                        if (m_outputs[o].outputDeviceIndex >= 0 && !renders[o].render) failMask |= 1ull << (32 + o);
+                    if (failMask != lastFailMask) {
+                        lastFailMask = failMask;
+                        for (int i = 0; i < 32; ++i)
+                            if (failMask & (1ull << i))
+                                dbglog::Errorf("IN %d: a device is selected but its stream could not be opened", i + 1);
+                        for (int o = 0; o < 32; ++o)
+                            if (failMask & (1ull << (32 + o)))
+                                dbglog::Errorf("OUT %d: a device is selected but its stream could not be opened", o + 1);
+                    }
+                }
                 for (int i = 0; i < numIn; ++i) m_inExcl[i].store(captures[i].capture && captures[i].exclusive);
                 for (int o = 0; o < numOut; ++o) m_outExcl[o].store(renders[o].render && renders[o].exclusive);
                 m_rate.store(masterRate);
@@ -1096,6 +1269,11 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                                         }
                                         if (tapKind == 0 && tapIdx == i)
                                             m_tapBuf[tapPos++ % kTapFrames] = tapCh ? r : l;
+                                        if (dumpActive && i == 0 && dumpRetPos < kDumpFrames) {
+                                            dumpRet[dumpRetPos * 2] = l;
+                                            dumpRet[dumpRetPos * 2 + 1] = r;
+                                            ++dumpRetPos;
+                                        }
                                         pL = std::max(pL, std::fabs(l));
                                         pR = std::max(pR, std::fabs(r));
                                         tempIn[f * 2] = m_inputs[i].mutedL ? 0.0f : (l * m_inputs[i].gainL);
@@ -1205,6 +1383,11 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                                 tempOut[f * 2 + 1] = std::clamp(r, -1.0f, 1.0f);
                                 if (tapKind == 1 && tapIdx == o)
                                     m_tapBuf[tapPos++ % kTapFrames] = tempOut[f * 2 + (tapCh ? 1 : 0)];
+                                if (dumpActive && o == 0 && dumpOutPos < kDumpFrames) {
+                                    dumpOut[dumpOutPos * 2] = tempOut[f * 2];
+                                    dumpOut[dumpOutPos * 2 + 1] = tempOut[f * 2 + 1];
+                                    ++dumpOutPos;
+                                }
                                 pL = std::max(pL, std::fabs(tempOut[f * 2]));
                                 pR = std::max(pR, std::fabs(tempOut[f * 2 + 1]));
                                 maxOutPeakSinceBeat[o][0] = std::max(maxOutPeakSinceBeat[o][0], std::fabs(tempOut[f * 2]));

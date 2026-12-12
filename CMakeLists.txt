@@ -114,3 +114,62 @@ target_include_directories(eq_test PRIVATE src)
 # EQ delay / CPU measurement (build on demand: --target eq_latency)
 add_executable(eq_latency EXCLUDE_FROM_ALL tests/eq_latency.cpp)
 target_include_directories(eq_latency PRIVATE src)
+
+# 16-bit conversion measurement (build on demand: --target quant_test)
+add_executable(quant_test EXCLUDE_FROM_ALL tests/quant_test.cpp)
+target_include_directories(quant_test PRIVATE src)
+
+# Capture endpoint probe (build on demand: --target cap_probe)
+add_executable(cap_probe EXCLUDE_FROM_ALL tests/cap_probe.cpp)
+target_include_directories(cap_probe PRIVATE src)
+target_link_libraries(cap_probe PRIVATE avrt ole32 winmm)
+
+# Logger behaviour (build on demand: --target log_test)
+add_executable(log_test EXCLUDE_FROM_ALL tests/log_test.cpp)
+target_include_directories(log_test PRIVATE src)
+
+# Cost of one open/append/close log line (build on demand: --target log_cost)
+add_executable(log_cost EXCLUDE_FROM_ALL tests/log_cost.cpp)
+
+# Headless engine bench (build on demand: --target engine_bench)
+add_executable(engine_bench EXCLUDE_FROM_ALL tests/engine_bench.cpp src/wasapi_engine.cpp)
+target_include_directories(engine_bench PRIVATE src)
+target_link_libraries(engine_bench PRIVATE ole32 uuid avrt mmdevapi user32 winmm shell32 ws2_32)
+
+# Engine + real panel + MIDI like the tray (build on demand: --target panel_bench)
+add_executable(panel_bench EXCLUDE_FROM_ALL tests/panel_bench.cpp src/mixer_gui.cpp src/ui_common.cpp
+    src/midi_panel.cpp src/display_panel.cpp src/tuner.cpp src/midi_engine.cpp src/wasapi_engine.cpp src/update_check.cpp)
+target_include_directories(panel_bench PRIVATE src)
+target_link_libraries(panel_bench PRIVATE ole32 uuid avrt mmdevapi gdi32 gdiplus user32 comctl32 comdlg32 winmm shell32 winhttp ws2_32)
+
+# Endpoint volume dump (build on demand: --target vol_query)
+add_executable(vol_query EXCLUDE_FROM_ALL tests/vol_query.cpp)
+target_link_libraries(vol_query PRIVATE ole32 uuid)
+
+# Delay/correlation between two WAV dumps (build on demand: --target xcorr)
+add_executable(xcorr EXCLUDE_FROM_ALL tests/xcorr.cpp)
+
+# Plain tone playback in several WASAPI modes (build on demand: --target out_probe)
+add_executable(out_probe EXCLUDE_FROM_ALL tests/out_probe.cpp)
+target_include_directories(out_probe PRIVATE src)
+target_link_libraries(out_probe PRIVATE avrt ole32 winmm)
+
+# Real engine fed with a simple tone through the Return strip (build on demand: --target tone_bench)
+add_executable(tone_bench EXCLUDE_FROM_ALL tests/tone_bench.cpp src/wasapi_engine.cpp)
+target_include_directories(tone_bench PRIVATE src)
+target_link_libraries(tone_bench PRIVATE ole32 uuid avrt mmdevapi user32 winmm shell32 ws2_32)
+
+# Two strips on one endpoint (build on demand: --target share_test)
+add_executable(share_test EXCLUDE_FROM_ALL tests/share_test.cpp src/wasapi_engine.cpp)
+target_include_directories(share_test PRIVATE src)
+target_link_libraries(share_test PRIVATE ole32 uuid avrt mmdevapi user32 winmm shell32 ws2_32)
+
+# The user's screen layout (build on demand: --target layout_test)
+add_executable(layout_test EXCLUDE_FROM_ALL tests/layout_test.cpp src/wasapi_engine.cpp)
+target_include_directories(layout_test PRIVATE src)
+target_link_libraries(layout_test PRIVATE ole32 uuid avrt mmdevapi user32 winmm shell32 ws2_32)
+
+# IN 1 / OUT 1 pinned to the VB-Cable (build on demand: --target pin_test)
+add_executable(pin_test EXCLUDE_FROM_ALL tests/pin_test.cpp src/wasapi_engine.cpp)
+target_include_directories(pin_test PRIVATE src)
+target_link_libraries(pin_test PRIVATE ole32 uuid avrt mmdevapi user32 winmm shell32 ws2_32)

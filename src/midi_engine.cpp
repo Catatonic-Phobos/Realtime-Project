@@ -549,7 +549,7 @@ void MidiEngine::DeviceThread() {
 void MidiEngine::NetworkThread() {
     WSADATA wsa = {};
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
-        dbglog::Writef("midi: WSAStartup failed, network MIDI disabled");
+        dbglog::Errorf("midi: WSAStartup failed, network MIDI disabled");
         return;
     }
     DWORD taskIndex = 0;

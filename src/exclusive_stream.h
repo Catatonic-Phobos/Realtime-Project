@@ -6,6 +6,7 @@
 #include <audioclient.h>
 #include <mmreg.h>
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 
 namespace excl {
@@ -100,12 +101,32 @@ inline void ToFloat(const BYTE* src, Fmt fmt, size_t samples, float* dst) {
 }
 
 // Input must already be clamped to [-1, 1]
+//
+// 16-bit output is rounded with TPDF dither (+-1 LSB triangular noise). Plain
+// truncation makes the error follow the signal: on music that peaks well below
+// full scale it sounds like a bit crusher, with quiet harmonics turning to grit.
+// Dither turns that error into steady, much less audible noise. A block of
+// exact digital silence stays exactly zero (no hiss).
 inline void FromFloat(const float* src, Fmt fmt, size_t samples, BYTE* dst) {
+    if (fmt == Fmt::S16) {
+        static thread_local uint32_t rng = 0x9E3779B9u;
+        auto uniform = [&]() {                       // xorshift32 -> [-0.5, 0.5)
+            rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+            return (float)(rng >> 8) * (1.0f / 16777216.0f) - 0.5f;
+        };
+        bool silent = true;
+        for (size_t i = 0; i < samples && silent; ++i) silent = src[i] == 0.0f;
+        int16_t* out = reinterpret_cast<int16_t*>(dst);
+        if (silent) { for (size_t i = 0; i < samples; ++i) out[i] = 0; return; }
+        for (size_t i = 0; i < samples; ++i) {
+            const float v = src[i] * 32767.0f + uniform() + uniform();
+            out[i] = (int16_t)std::clamp((int)std::lrintf(v), -32768, 32767);
+        }
+        return;
+    }
     for (size_t i = 0; i < samples; ++i) {
-        if (fmt == Fmt::S16) {
-            reinterpret_cast<int16_t*>(dst)[i] = int16_t(src[i] * 32767.0f);
-        } else if (fmt == Fmt::S24) {
-            const int32_t v = int32_t(src[i] * 8388607.0f);
+        if (fmt == Fmt::S24) {
+            const int32_t v = int32_t(std::lrintf(src[i] * 8388607.0f));
             dst[i * 3] = BYTE(v);
             dst[i * 3 + 1] = BYTE(v >> 8);
             dst[i * 3 + 2] = BYTE(v >> 16);

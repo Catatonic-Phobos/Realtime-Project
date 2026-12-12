@@ -1,4 +1,4 @@
-Patchb@y (Realtime Project) 1.5.7 beta
+Patchb@y (Realtime Project) 1.5.8 beta
 ======================================
 
 REALTIMEProject: AUDIO and MIDI in one window
@@ -23,6 +23,10 @@ REALTIMEProject: AUDIO and MIDI in one window
 - EQ: 8 fixed bands (33, 66, 333, 666, 1111, 3333, 6666, 11111 Hz) per strip,
   on the monitoring path only (IN to its OUTs, OUT before its fader and the
   Master); the signal sent to the DAW stays clean. Saved in the .patchbay file.
+- IN 1 and OUT 1 are fixed to the VB-Audio Virtual Cable endpoints when the
+  VB-Cable is installed (found by the adapter name, so renamed endpoints still
+  match). Other strips are free.
+- The level meters of the strips are in dB, on the same scale printed on them.
 - Replaces the standalone MIDIb@y.
 
 Requirements / Dependencies

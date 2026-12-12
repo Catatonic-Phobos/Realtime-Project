@@ -725,7 +725,19 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
         auto drawVertMeter = [&](int mx, int my, int mw, int mh, float level) {
             SolidBrush meterBg(Color(255, 14, 15, 18));
             g.FillRectangle(&meterBg, mx, my, mw, mh);
-            int fillH = (int)(std::clamp(level, 0.0f, 1.0f) * mh);
+            // The printed scale is in dB (+6 / 0 / -6 / -12 / -24 / -60 at 100 / 80 /
+            // 60 / 40 / 20 / 0 % of the height), so the bar has to be drawn in dB
+            // too. A linear fill made a -20 dBFS signal read as "-40".
+            float norm = 0.0f;
+            if (level > 0.001f) {
+                const float db = std::min(20.0f * std::log10(level), 6.0f);
+                if (db >= 0.0f)        norm = 0.8f + db / 6.0f * 0.2f;
+                else if (db >= -6.0f)  norm = 0.6f + (db + 6.0f) / 6.0f * 0.2f;
+                else if (db >= -12.0f) norm = 0.4f + (db + 12.0f) / 6.0f * 0.2f;
+                else if (db >= -24.0f) norm = 0.2f + (db + 24.0f) / 12.0f * 0.2f;
+                else                   norm = std::max(0.0f, (db + 60.0f) / 36.0f * 0.2f);
+            }
+            int fillH = (int)(std::clamp(norm, 0.0f, 1.0f) * mh);
             if (fillH > 0) {
                 Color c = (level > 0.85f) ? Color(255, 235, 65, 65)
                         : (level > 0.6f)  ? Color(255, 240, 195, 50)
@@ -1128,7 +1140,7 @@ static bool LoadRoutesFromFile(WasapiEngine* engine, const wchar_t* filePath) {
     if (!engine) { dbglog::Writef("LoadRoutesFromFile: null engine"); return false; }
     std::wifstream in(filePath);
     if (!in.is_open()) {
-        dbglog::Writef("LoadRoutesFromFile: cannot open %ls", filePath);
+        dbglog::Errorf("LoadRoutesFromFile: cannot open %ls", filePath);
         return false;
     }
     dbglog::Writef("LoadRoutesFromFile: loading %ls", filePath);
@@ -1162,7 +1174,7 @@ static bool LoadRoutesFromFile(WasapiEngine* engine, const wchar_t* filePath) {
         ss >> tag >> wantIn >> wantOut;
         if (tag != L"STRIPS" || wantIn < 2 || wantIn > WasapiEngine::MAX_INPUTS ||
             wantOut < 1 || wantOut > WasapiEngine::MAX_OUTPUTS) {
-            dbglog::Writef("LoadRoutesFromFile: bad STRIPS line");
+            dbglog::Errorf("LoadRoutesFromFile: bad STRIPS line");
             return false;
         }
         while (engine->NumInputs() < wantIn) if (engine->AddInputStrip() < 0) break;
@@ -1702,14 +1714,14 @@ static LRESULT CALLBACK MixerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 const StripLayout& s = strips[i];
                 if (i != MASTER_STRIP() && PtInRect(&s.panel, pt)) DisplaySelectAudio(isInput, idx);
 
-                if (PtInRect(&s.deviceBtn, pt) && i != MASTER_STRIP()) {
+                if (PtInRect(&s.deviceBtn, pt) && i != MASTER_STRIP() && !(g_engine && g_engine->StripPinned(isInput, idx))) {
                     POINT screenPt = { s.deviceBtn.left, s.deviceBtn.bottom };
                     ClientToScreen(hwnd, &screenPt);
                     ShowDeviceMenu(hwnd, isInput, idx, screenPt);
                     return 0;
                 }
                 // Channel-pair cycle (endpoints with more than one stereo pair)
-                if (PtInRect(&s.pairBtn, pt) && i != MASTER_STRIP() && g_engine && !(wParam & (MK_SHIFT | MK_CONTROL))) {
+                if (PtInRect(&s.pairBtn, pt) && i != MASTER_STRIP() && g_engine && !g_engine->StripPinned(isInput, idx) && !(wParam & (MK_SHIFT | MK_CONTROL))) {
                     if (isInput) {
                         auto& ch = g_engine->GetInputChannel(idx);
                         int devIdx = ch.inputDeviceIndex;

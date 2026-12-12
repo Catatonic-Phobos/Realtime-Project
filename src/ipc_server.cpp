@@ -124,7 +124,7 @@ void ConnectionThread(ConnState* cs) {
                 if (!b->layout) mapErr = GetLastError();
             }
             if (!b->layout)
-                dbglog::Writef("pipe: ATTACH mapping failed open=%d view_err=%lu size=%zu",
+                dbglog::Errorf("pipe: ATTACH mapping failed open=%d view_err=%lu size=%zu",
                                b->mapFile ? 1 : 0, (unsigned long)mapErr, sizeof(BridgeLayout));
             // The header counts must match the engine's live strip counts; a
             // mismatch means the engine changed between kMsgQuery and kMsgAttach
@@ -148,7 +148,7 @@ void ConnectionThread(ConnState* cs) {
             }
             DWORD written = 0;
             if (!WriteFile(pipe, &reply, sizeof(reply), &written, nullptr) || !ok) {
-                if (b->layout) dbglog::Writef("pipe: ATTACH rejected (bad mapping or counts %u/%u vs %u/%u)",
+                if (b->layout) dbglog::Errorf("pipe: ATTACH rejected (bad mapping or counts %u/%u vs %u/%u)",
                                               b->layout ? b->layout->inputCount : 0, b->layout ? b->layout->outputCount : 0,
                                               wantIn, wantOut);
                 DestroyBridge(cs);
@@ -186,7 +186,7 @@ void ListenThread() {
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
             L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;WD)S:(ML;;NW;;;ME)",
             SDDL_REVISION_1, &sd, nullptr)) {
-        dbglog::Writef("pipe: SDDL convert failed gle=%lu", GetLastError());
+        dbglog::Errorf("pipe: SDDL convert failed gle=%lu", GetLastError());
     }
     sa.nLength = sizeof(sa);
     sa.lpSecurityDescriptor = sd;
@@ -201,7 +201,7 @@ void ListenThread() {
             sizeof(PipePacket) * 4,
             0, sd ? &sa : nullptr);
         if (pipe == INVALID_HANDLE_VALUE) {
-            dbglog::Writef("pipe: CreateNamedPipe failed gle=%lu", GetLastError());
+            dbglog::Errorf("pipe: CreateNamedPipe failed gle=%lu", GetLastError());
             Sleep(500);
             continue;
         }
