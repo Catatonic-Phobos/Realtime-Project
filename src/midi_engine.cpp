@@ -256,10 +256,10 @@ void MidiEngine::SetOutputDevice(int ch, const std::wstring& name) {
 
 void MidiEngine::UpdateFeedbackMask() {
     for (int i = 0; i < NUM_INPUTS; ++i) {
-        unsigned mask = 0;
+        uint64_t mask = 0;
         if (m_inSource[i].type == SourceType::Device)
             for (int o = 0; o < NUM_OUTPUTS; ++o)
-                if (m_outName[o] == m_inSource[i].device) mask |= 1u << o;
+                if (m_outName[o] == m_inSource[i].device) mask |= 1ull << o;
         m_feedbackMask[i].store(mask);
     }
 }
@@ -358,9 +358,9 @@ void MidiEngine::RouteFromInput(int in, const uint8_t* data, size_t len) {
     if (!clockOnly) m_inTick[in].store(now);
     if (m_monitor) m_monitor(in, data, len);
 
-    const unsigned blocked = m_feedbackMask[in].load();
+    const uint64_t blocked = m_feedbackMask[in].load();
     for (int o = 0; o < NUM_OUTPUTS; ++o) {
-        if (!m_routes[in][o].load() || m_outMuted[o].load() || (blocked & (1u << o))) continue;
+        if (!m_routes[in][o].load() || m_outMuted[o].load() || (blocked & (1ull << o))) continue;
         const uint32_t filter = m_filter[in][o].load();
         const bool channelMsg = data[0] < 0xF0;
         if (channelMsg && (filter & kFiltered) && !(filter & (1u << (data[0] & 0x0F)))) continue;

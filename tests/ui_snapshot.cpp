@@ -91,6 +91,10 @@ int wmain(int argc, wchar_t** argv) {
     for (int i = 0; i < 6; ++i) midi.SetRoute(i, 2, true);
     midi.SetRouteChannels(5, 2, 0x5555);
     midi.SetRouteFiltered(5, 2, true);
+    midi.SetRoute(40, 50, true);          // high indices, reached by scrolling
+    midi.SetRoute(7, 4, true);
+    midi.SetRoute(7, 1, true);
+    MidiPanelSetViewForTest(8, 5, 0, 0);
     SetMixerMidiEngine(&midi);
     g_menuHover = -1;
     g_selectedInputForPatch = -1;
@@ -98,6 +102,37 @@ int wmain(int argc, wchar_t** argv) {
         { L"both", true, true, 0, 1400, 800 }, { L"both_small", true, true, 1, 1130, 540 },
         { L"midi", false, true, 0, 1400, 700 }, { L"hd", true, true, 0, 1920, 1010 }, { L"audio", true, false, 0, 1400, 700 },
     };
+    g_showAudio = true; g_showMidi = true; g_skin = 0;
+    {
+        wchar_t p0[MAX_PATH];
+        swprintf_s(p0, L"%s\\view_scroll0.bmp", argv[1]);
+        Render(e, 1920, 1010, p0);
+    }
+    {   // display pages: HOME, then DEVICE on an audio strip and on a MIDI strip
+        wchar_t p1[MAX_PATH];
+        DisplaySetPageForTest(0);
+        swprintf_s(p1, L"%s\\view_display_home.bmp", argv[1]);
+        Render(e, 1920, 1010, p1);
+        DisplaySelectAudio(true, 1);
+        swprintf_s(p1, L"%s\\view_display_audio.bmp", argv[1]);
+        Render(e, 1920, 1010, p1);
+        DisplaySelectMidi(true, 0);
+        swprintf_s(p1, L"%s\\view_display_midi.bmp", argv[1]);
+        Render(e, 1920, 1010, p1);
+        {   // EQ page with a shaped curve
+            EqParams& q = e.GetInputChannel(1).eq;
+            q.on = true;
+            const float g[kEqBands] = { 5.0f, 3.0f, -6.0f, -8.0f, -2.0f, 4.0f, 7.5f, 2.0f };
+            for (int b = 0; b < kEqBands; ++b) q.gain[b] = g[b];
+            DisplaySelectAudio(true, 1);
+            DisplaySetPageForTest(2);
+            swprintf_s(p1, L"%s\\view_display_eq.bmp", argv[1]);
+            Render(e, 1920, 1010, p1);
+            q = EqParams();
+        }
+        DisplaySetPageForTest(0);
+    }
+    MidiPanelSetViewForTest(8, 5, 5, 2);   // scrolled to the end of both groups
     for (const auto& v : views) {
         g_showAudio = v.audio; g_showMidi = v.mid; g_skin = v.skin;
         wchar_t path[MAX_PATH];

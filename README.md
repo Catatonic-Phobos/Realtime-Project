@@ -8,12 +8,14 @@ Mixer / patchbay de áudio e roteador MIDI para Windows, com driver ASIO virtual
 
 **Áudio**
 - Cabos entre entradas e saídas, com fader, mute e medidor por canal.
+- Equalizador de 8 bandas por strip (33, 66, 333, 666, 1111, 3333, 6666 e 11111 Hz), só no caminho do monitor; o que vai para a DAW continua limpo.
+- Afinador (tuner) por canal, na telinha do painel MIDI.
 - Driver ASIO virtual "Patchb@y" para usar na DAW (por exemplo, Reaper).
 
 **MIDI**
-- 6 entradas e 3 saídas, ligadas por cabos.
+- Até 64 entradas e 64 saídas, 3 visíveis por lado e o resto por barra de rolagem; cada entrada lista as saídas que alimenta e vice-versa.
 - Entradas por rede (RTP-MIDI, UDP 5004 e 5006, por exemplo `rtpmidid`) ou por portas MIDI do Windows.
-- Cada saída escolhe, por cabo, entre **MIDI ALL** e uma lista de canais (1 a 16). Clock, start/stop e SysEx passam sempre.
+- Cada rota escolhe entre **MIDI ALL** e uma lista de canais (1 a 16). Clock, start/stop e SysEx passam sempre.
 
 Os botões **AUDIO** e **MIDI** no cabeçalho mostram ou escondem cada painel.
 

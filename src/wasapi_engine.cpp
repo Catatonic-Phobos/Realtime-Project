@@ -637,6 +637,14 @@ static WAVEFORMATEX MakeFloatStereoFormat(uint32_t sampleRate) {
     return wfx;
 }
 
+bool WasapiEngine::ReadTap(float* dst, size_t n) const {
+    if (n == 0 || n > kTapFrames / 2) return false;
+    const size_t end = m_tapPos.load(std::memory_order_acquire);
+    if (end < n) return false;
+    for (size_t i = 0; i < n; ++i) dst[i] = m_tapBuf[(end - n + i) % kTapFrames];
+    return true;
+}
+
 bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
     if (m_running.exchange(true)) {
         dbglog::Writef("engine Start: already running");
@@ -915,6 +923,8 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
         std::vector<float> tempOut(4096 * 2, 0.0f);
         std::vector<float> tempAsio(4096 * 2, 0.0f);
         std::vector<float> converted;
+        std::vector<float> eqTmp;
+        EqState eqIn[MAX_INPUTS], eqOut[MAX_OUTPUTS];
         auto lastBeat = std::chrono::steady_clock::now();
         // Opening a stream in exclusive mode changes the endpoint format, and
         // Windows reports that as a device change. Reacting to our own open
@@ -928,6 +938,8 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
         unsigned long long outWriteCount = 0;
         unsigned long long asioPopSinceBeat[MAX_OUTPUTS] = {};
         size_t asioInPendingSinceBeat[MAX_INPUTS] = {};
+        unsigned long long devStarved[MAX_OUTPUTS] = {};   // output buffer found empty
+        unsigned long long capGlitch[MAX_INPUTS] = {};     // capture discontinuities
 
         while (m_running.load()) {
             ++iterCount;
@@ -942,6 +954,10 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                 for (int o = 0; o < numOut; ++o) if (renders[o].render) ++activeRends;
                 dbglog::Writef("engine heartbeat: iter=%llu in=%d out=%d activeCaps=%d activeRends=%d lastMaster=%u outWrites=%llu",
                                iterCount, numIn, numOut, activeCaps, activeRends, lastMaster, outWriteCount);
+                for (int o = 0; o < numOut; ++o)
+                    if (devStarved[o]) dbglog::Writef("  out[%d] device buffer empty %llu times so far", o, devStarved[o]);
+                for (int i = 0; i < numIn; ++i)
+                    if (capGlitch[i]) dbglog::Writef("  in[%d] capture discontinuities %llu so far", i, capGlitch[i]);
                 size_t underruns = 0;
                 for (int i = 0; i < numIn; ++i) underruns += captures[i].ring.underruns;
                 if (underruns) dbglog::Writef("  exclusive ring underruns so far: %zu", underruns);
@@ -985,6 +1001,9 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                 for (int o = 0; o < numOut; ++o)
                     if (renders[o].render) { ++open; exclusive += renders[o].exclusive; }
                 m_openStreams.store(open);
+                for (int i = 0; i < numIn; ++i) m_inExcl[i].store(captures[i].capture && captures[i].exclusive);
+                for (int o = 0; o < numOut; ++o) m_outExcl[o].store(renders[o].render && renders[o].exclusive);
+                m_rate.store(masterRate);
                 m_exclusiveStreams.store(exclusive);
             }
 
@@ -1033,6 +1052,10 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
             }
 
             // 1. Drain ALL available capture packets into each input's ring buffer
+            const int tapKind = m_tapKind.load(std::memory_order_relaxed);
+            const int tapIdx = m_tapIdx.load(std::memory_order_relaxed);
+            const int tapCh = m_tapCh.load(std::memory_order_relaxed);
+            size_t tapPos = m_tapPos.load(std::memory_order_relaxed);
             for (int i = 0; i < numIn; ++i) {
                 float pL = m_inputs[i].peakL * 0.88f;
                 float pR = m_inputs[i].peakR * 0.88f;
@@ -1047,6 +1070,7 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                         UINT32 numFrames = 0;
                         DWORD flags = 0;
                         if (SUCCEEDED(captures[i].capture->GetBuffer(&pData, &numFrames, &flags, nullptr, nullptr))) {
+                            if (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) ++capGlitch[i];
                             if (numFrames > 0) {
                                 if (tempIn.size() < numFrames * 2) tempIn.resize(numFrames * 2);
                                 if (!(flags & AUDCLNT_BUFFERFLAGS_SILENT) && pData) {
@@ -1070,6 +1094,8 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                                             if (l == 0.0f && r != 0.0f) l = r;
                                             else if (r == 0.0f && l != 0.0f) r = l;
                                         }
+                                        if (tapKind == 0 && tapIdx == i)
+                                            m_tapBuf[tapPos++ % kTapFrames] = tapCh ? r : l;
                                         pL = std::max(pL, std::fabs(l));
                                         pR = std::max(pR, std::fabs(r));
                                         tempIn[f * 2] = m_inputs[i].mutedL ? 0.0f : (l * m_inputs[i].gainL);
@@ -1077,7 +1103,18 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                                         maxPeakSinceBeat[i][0] = std::max(maxPeakSinceBeat[i][0], std::fabs(tempIn[f * 2]));
                                         maxPeakSinceBeat[i][1] = std::max(maxPeakSinceBeat[i][1], std::fabs(tempIn[f * 2 + 1]));
                                     }
-                                    if (feedOuts) captures[i].ring.Push(tempIn.data(), numFrames);
+                                    if (feedOuts) {
+                                        // EQ only on the copy that goes to the OUT strips;
+                                        // the DAW feed below stays untouched
+                                        eqIn[i].Update(m_inputs[i].eq, (double)masterRate);
+                                        if (eqIn[i].Active()) {
+                                            eqTmp.assign(tempIn.begin(), tempIn.begin() + (size_t)numFrames * 2);
+                                            eqIn[i].Process(eqTmp.data(), numFrames);
+                                            captures[i].ring.Push(eqTmp.data(), numFrames);
+                                        } else {
+                                            captures[i].ring.Push(tempIn.data(), numFrames);
+                                        }
+                                    }
                                 } else {
                                     std::fill_n(tempIn.begin(), numFrames * 2, 0.0f);
                                     if (feedOuts) captures[i].ring.Push(tempIn.data(), numFrames);
@@ -1094,6 +1131,8 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                 m_inputs[i].peakL = std::clamp(pL, 0.0f, 1.0f);
                 m_inputs[i].peakR = std::clamp(pR, 0.0f, 1.0f);
             }
+
+            if (tapKind == 0) m_tapPos.store(tapPos, std::memory_order_release);
 
             // 2. Determine master clock frames to advance based on active outputs (or 480 frames = 10ms)
             UINT32 masterFrames = 0;
@@ -1124,6 +1163,7 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                 if (renders[o].render && renders[o].client) {
                     UINT32 padding = 0;
                     if (SUCCEEDED(renders[o].client->GetCurrentPadding(&padding))) {
+                        if (padding == 0 && outWriteCount > 400) ++devStarved[o];
                         UINT32 avail = renders[o].bufferFrames - padding;
                         UINT32 toWrite = std::min(avail, masterFrames);
                         if (toWrite > 0) {
@@ -1154,12 +1194,17 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                                     tempOut[f] += tempAsio[f];
                                 }
                             }
+                            // Strip EQ: the mix of this OUT, before its fader and the Master
+                            eqOut[o].Update(m_outputs[o].eq, (double)masterRate);
+                            if (eqOut[o].Active()) eqOut[o].Process(tempOut.data(), toWrite);
                             float master = m_masterMuted.load() ? 0.0f : m_masterGain.load();
                             for (UINT32 f = 0; f < toWrite; ++f) {
                                 float l = m_outputs[o].mutedL ? 0.0f : (tempOut[f * 2] * m_outputs[o].gainL * master);
                                 float r = m_outputs[o].mutedR ? 0.0f : (tempOut[f * 2 + 1] * m_outputs[o].gainR * master);
                                 tempOut[f * 2] = std::clamp(l, -1.0f, 1.0f);
                                 tempOut[f * 2 + 1] = std::clamp(r, -1.0f, 1.0f);
+                                if (tapKind == 1 && tapIdx == o)
+                                    m_tapBuf[tapPos++ % kTapFrames] = tempOut[f * 2 + (tapCh ? 1 : 0)];
                                 pL = std::max(pL, std::fabs(tempOut[f * 2]));
                                 pR = std::max(pR, std::fabs(tempOut[f * 2 + 1]));
                                 maxOutPeakSinceBeat[o][0] = std::max(maxOutPeakSinceBeat[o][0], std::fabs(tempOut[f * 2]));
@@ -1191,6 +1236,8 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                 m_outputs[o].peakL = std::clamp(pL, 0.0f, 1.0f);
                 m_outputs[o].peakR = std::clamp(pR, 0.0f, 1.0f);
             }
+
+            if (tapKind == 1) m_tapPos.store(tapPos, std::memory_order_release);
 
             Sleep(1);
         }

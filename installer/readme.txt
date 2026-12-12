@@ -1,21 +1,28 @@
-Patchb@y (Realtime Project) 1.5.6 beta
+Patchb@y (Realtime Project) 1.5.7 beta
 ======================================
 
 REALTIMEProject: AUDIO and MIDI in one window
 ---------------------------------------------
 - Header buttons AUDIO and MIDI show or hide each panel.
-- MIDI: 6 IN and 3 OUT. RTP-MIDI sessions on UDP 5004 and 5006 (e.g. rtpmidid)
-  or local MIDI ports. Click an IN jack, then an OUT jack, to patch a cable.
+- MIDI: up to 64 IN and 64 OUT, 3 shown per side (scroll bar or mouse wheel
+  for the rest). RTP-MIDI sessions on UDP 5004 and 5006 (e.g. rtpmidid) or
+  local MIDI ports. Click the jack of a strip to pick the strip to connect.
 - loopMIDI provides the virtual ports your DAW listens to. Create them in the
   loopMIDI window, then pick them in the MIDI OUT strips.
-- Each MIDI OUT lists the cables arriving at it. Click MIDI ALL to switch a
-  cable to a channel list, then + / - to choose which of the 16 channels it
-  passes. Clock, start/stop and SysEx always pass.
+- Each MIDI IN lists the OUTs it feeds, and each OUT lists the INs it
+  receives (the same route seen from both sides). Click the name to remove
+  it. Click MIDI ALL to switch a route to a channel list, then + / - to choose
+  which of the 16 channels it passes. Clock, start/stop and SysEx always pass.
 - The MIDI patch is saved automatically.
 - Audio runs in WASAPI Exclusive (16-bit when the interface accepts it). The
   MASTER button shows how many streams got it. Enable "Allow applications to
   take exclusive control" for each interface in Windows Sound > Properties >
   Advanced; a device that refuses it keeps working in shared mode.
+- The display between the MIDI groups: HOME, and DEVICE for the strip you
+  click (meters, TUNER for each side, EQ). Needs the MIDI panel visible.
+- EQ: 8 fixed bands (33, 66, 333, 666, 1111, 3333, 6666, 11111 Hz) per strip,
+  on the monitoring path only (IN to its OUTs, OUT before its fader and the
+  Master); the signal sent to the DAW stays clean. Saved in the .patchbay file.
 - Replaces the standalone MIDIb@y.
 
 Requirements / Dependencies

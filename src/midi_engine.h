@@ -22,8 +22,8 @@
 
 class MidiEngine {
 public:
-    static constexpr int NUM_INPUTS = 6;
-    static constexpr int NUM_OUTPUTS = 3;
+    static constexpr int NUM_INPUTS = 64;
+    static constexpr int NUM_OUTPUTS = 64;
     static constexpr int NUM_NET_PORTS = 2;
 
     enum class SourceType { None, Network, Device };
@@ -106,8 +106,8 @@ private:
     std::array<std::atomic<bool>, NUM_INPUTS> m_inMuted{};
     std::array<std::atomic<bool>, NUM_OUTPUTS> m_outMuted{};
     // Outputs an IN strip must never feed because they are the same local port
-    // (bit per output): patching them would loop forever.
-    std::array<std::atomic<unsigned>, NUM_INPUTS> m_feedbackMask{};
+    // (bit per output, 64 outputs): patching them would loop forever.
+    std::array<std::atomic<uint64_t>, NUM_INPUTS> m_feedbackMask{};
     void UpdateFeedbackMask();   // m_cfgMutex held
     std::array<std::atomic<uint64_t>, NUM_INPUTS> m_inTick{};
     std::array<std::atomic<uint64_t>, NUM_OUTPUTS> m_outTick{};

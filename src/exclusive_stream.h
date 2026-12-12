@@ -59,7 +59,9 @@ inline HRESULT Open(IMMDevice* dev, IAudioClient** client, uint32_t rate, bool a
     HRESULT hr = (*client)->GetDevicePeriod(&defP, &minP);
     if (FAILED(hr)) return hr;
     const REFERENCE_TIME period = std::max<REFERENCE_TIME>(minP, 30000); // 3 ms
-    REFERENCE_TIME buffer = period * 2;
+    // 4 periods (~12 ms): the engine polls from a Sleep(1) loop, and a 6 ms
+    // buffer starved whenever the OS delayed it, which sounds like crackle.
+    REFERENCE_TIME buffer = period * 4;
     auto reactivate = [&]() {
         (*client)->Release();
         *client = nullptr;

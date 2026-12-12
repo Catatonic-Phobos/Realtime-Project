@@ -8,6 +8,7 @@
 #include <thread>
 #include <cstdint>
 #include "bridge_ipc.h"
+#include "eq.h"
 
 // ASIO channel layout exposed to the host (Reaper):
 //   Inputs : N IN strips (incl. Return), each L/R  -> 2N mono input channels
@@ -47,6 +48,10 @@ struct InputChannelConfig {
     // Static MONO toggle (strip button): mirrors the active channel into the
     // silent one frame-by-frame (guitar/mic sources). No detection, no state.
     bool monoFold = false;
+
+    // Per-strip EQ on the monitoring path only (what reaches the OUT strips);
+    // the signal sent to the DAW stays clean.
+    EqParams eq;
     // Note: for the Return strip the inputDeviceIndex indexes the OUTPUT device
     // list instead, because the Return strip captures the loopback of a render
     // endpoint. The Return strip is always the LAST input strip.
@@ -61,6 +66,8 @@ struct OutputChannelConfig {
     bool mutedR = false;
     float peakL = 0.0f;
     float peakR = 0.0f;
+
+    EqParams eq;   // applied to the strip's mix before its fader and the Master
 };
 
 // Lock-free SPSC ring of interleaved stereo frames (engine thread <-> ASIO driver thread)
@@ -164,6 +171,26 @@ public:
     bool Exclusive() const { return m_exclusive.load(); }
     int ExclusiveStreams() const { return m_exclusiveStreams.load(); }
     int OpenStreams() const { return m_openStreams.load(); }
+    // Whether strip `idx` currently runs in WASAPI Exclusive (display page)
+    bool StripExclusive(bool isInput, int idx) const {
+        return isInput ? m_inExcl[idx].load(std::memory_order_relaxed)
+                       : m_outExcl[idx].load(std::memory_order_relaxed);
+    }
+    uint32_t SampleRate() const { return m_rate.load(std::memory_order_relaxed); }
+
+    // Tuner tap: a copy of ONE channel of ONE strip (post mono-fold for IN,
+    // post master for OUT) goes to a ring that the GUI analyses. kind: 0 = IN,
+    // 1 = OUT, -1 = off. Not part of the audio path: one compare per frame
+    // while off.
+    void SetTap(int kind, int idx, int channel) {
+        m_tapKind.store(-1);
+        m_tapIdx.store(idx);
+        m_tapCh.store(channel);
+        m_tapKind.store(kind);
+    }
+    // Copies the most recent `n` samples (oldest first); false when not enough
+    bool ReadTap(float* dst, size_t n) const;
+    size_t TapPosition() const { return m_tapPos.load(std::memory_order_acquire); }
 
     bool Start(uint32_t sampleRate, uint32_t bufferFrames);
     void Stop();
@@ -211,6 +238,13 @@ private:
     std::atomic<bool> m_forceReopen{false};
     std::atomic<int> m_exclusiveStreams{0};
     std::atomic<int> m_openStreams{0};
+    std::array<std::atomic<bool>, MAX_INPUTS> m_inExcl{};
+    std::array<std::atomic<bool>, MAX_OUTPUTS> m_outExcl{};
+    std::atomic<uint32_t> m_rate{48000};
+    static constexpr size_t kTapFrames = 65536;
+    std::atomic<int> m_tapKind{-1}, m_tapIdx{0}, m_tapCh{0};
+    std::atomic<size_t> m_tapPos{0};
+    std::array<float, kTapFrames> m_tapBuf{};
     std::atomic<float> m_masterGain{0.8f};
     std::atomic<bool> m_masterMuted{false};
     std::thread m_audioThread;

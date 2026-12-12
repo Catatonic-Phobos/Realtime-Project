@@ -176,6 +176,17 @@ static void SessionTests() {
     Sleep(300);
     CHECK(e.GetNetworkState(0) == MidiEngine::NetState::Waiting);
 
+    // 64 outputs: routes beyond the first 32 outputs work like the others
+    e.SetRoute(0, 50, true);
+    e.SetRoute(0, 35, true);
+    e.SetOutputMuted(35, true);
+    CHECK(e.IsRouted(0, 50) && e.IsRouted(0, 35) && !e.IsRouted(0, 36));
+    send({ 0x90, 62, 90 });
+    CHECK(e.OutputActivityTick(50) != 0);
+    CHECK(e.OutputActivityTick(35) == 0);   // muted
+    e.SetRoute(0, 50, false);
+    CHECK(!e.IsRouted(0, 50));
+
     closesocket(s);
     e.Stop();
 }

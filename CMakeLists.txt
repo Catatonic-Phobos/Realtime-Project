@@ -34,6 +34,8 @@ add_executable(PatchbayTray WIN32
     src/mixer_gui.cpp
     src/ui_common.cpp
     src/midi_panel.cpp
+    src/display_panel.cpp
+    src/tuner.cpp
     src/wasapi_engine.cpp
     src/update_check.cpp
     src/midi_engine.cpp
@@ -70,8 +72,9 @@ add_executable(ui_snapshot EXCLUDE_FROM_ALL
     tests/ui_snapshot.cpp
     src/ui_common.cpp
     src/midi_panel.cpp
+    src/display_panel.cpp
+    src/tuner.cpp
     src/midi_engine.cpp
-    src/midi_panel.cpp
     src/wasapi_engine.cpp
     src/update_check.cpp
 )
@@ -85,6 +88,8 @@ add_executable(panel_reopen EXCLUDE_FROM_ALL
     src/mixer_gui.cpp
     src/ui_common.cpp
     src/midi_panel.cpp
+    src/display_panel.cpp
+    src/tuner.cpp
     src/midi_engine.cpp
     src/wasapi_engine.cpp
     src/update_check.cpp
@@ -94,3 +99,18 @@ target_compile_options(panel_reopen PRIVATE /Zi)
 target_link_options(panel_reopen PRIVATE /DEBUG)
 target_link_libraries(panel_reopen PRIVATE
     ole32 uuid avrt mmdevapi gdi32 gdiplus user32 comctl32 comdlg32 winmm shell32 winhttp ws2_32 dbghelp)
+
+# Pitch detector self-test (build on demand: --target tuner_test)
+add_executable(tuner_test EXCLUDE_FROM_ALL
+    tests/tuner_test.cpp
+    src/tuner.cpp
+)
+target_include_directories(tuner_test PRIVATE src)
+
+# EQ DSP self-test (build on demand: --target eq_test)
+add_executable(eq_test EXCLUDE_FROM_ALL tests/eq_test.cpp)
+target_include_directories(eq_test PRIVATE src)
+
+# EQ delay / CPU measurement (build on demand: --target eq_latency)
+add_executable(eq_latency EXCLUDE_FROM_ALL tests/eq_latency.cpp)
+target_include_directories(eq_latency PRIVATE src)

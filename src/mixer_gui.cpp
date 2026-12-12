@@ -2,6 +2,7 @@
 #include "mixer_gui.h"
 #include "ui_common.h"
 #include "midi_panel.h"
+#include "display_panel.h"
 #include "debug_log.h"
 #include "update_check.h"
 #include "version.h"
@@ -411,6 +412,7 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
         g.DrawString(hintText.c_str(), (INT)hintText.size(), &smallFont, hintBox, &sfHint, &textDim);
     }
 
+    DisplaySetEngines(g_engine, g_midi);
     if (MidiVisible())
         DrawMidiPanel(g, MidiArea(rc, hm), hm.scale, *g_midi, { &stripFont, &smallFont, &btnFont });
     if (!AudioVisible()) {
@@ -1169,6 +1171,9 @@ static bool LoadRoutesFromFile(WasapiEngine* engine, const wchar_t* filePath) {
         while (engine->NumOutputs() > wantOut) engine->RemoveOutputStrip(engine->NumOutputs() - 1);
 
         const int nOut = engine->NumOutputs();
+        // Files without EQ lines mean "no EQ", not "keep what was set before"
+        for (int i = 0; i < engine->NumInputs(); ++i) engine->GetInputChannel(i).eq = EqParams();
+        for (int o = 0; o < nOut; ++o) engine->GetOutputChannel(o).eq = EqParams();
         while (std::getline(in, line)) {
             std::wistringstream iss(line);
             std::wstring type;
@@ -1224,6 +1229,22 @@ static bool LoadRoutesFromFile(WasapiEngine* engine, const wchar_t* filePath) {
                     int byId = findIdxById(outputs, devId);
                     if (byId >= 0) ch.outputDeviceIndex = byId;
                     else { ch.outputDeviceIndex = -1; dbglog::Writef("LoadRoutesFromFile: v2 OUT %d id %ls not found -> None", idx, devId.c_str()); }
+                }
+            } else if ((type == L"EQIN" && idx >= 0 && idx < engine->NumInputs()) ||
+                       (type == L"EQOUT" && idx >= 0 && idx < engine->NumOutputs())) {
+                EqParams e;
+                int on = 0;
+                iss >> on;
+                for (int b = 0; b < kEqBands; ++b) {
+                    iss >> e.freq[b] >> e.gain[b] >> e.q[b];
+                    e.freq[b] = std::clamp(e.freq[b], EqFreqMin(b), EqFreqMax(b));
+                    e.gain[b] = std::clamp(e.gain[b], -kEqMaxGainDb, kEqMaxGainDb);
+                    e.q[b] = std::clamp(e.q[b], 0.3f, 8.0f);
+                }
+                if (iss) {
+                    e.on = on != 0;
+                    if (type == L"EQIN") engine->GetInputChannel(idx).eq = e;
+                    else engine->GetOutputChannel(idx).eq = e;
                 }
             } else if (type == L"MASTER") {
                 float mg = 0.8f; int mm = 0;
@@ -1371,6 +1392,14 @@ static void SaveRoutesDialog(HWND hwnd) {
         if (!devId.empty()) out << L" " << devId;
         out << L"\n";
     }
+    // EQ lines are separate so older versions (which skip unknown lines) still load the file
+    auto writeEq = [&](const wchar_t* tag, int idx, const EqParams& e) {
+        out << tag << L" " << idx << L" " << (e.on ? 1 : 0);
+        for (int b = 0; b < kEqBands; ++b) out << L" " << e.freq[b] << L" " << e.gain[b] << L" " << e.q[b];
+        out << L"\n";
+    };
+    for (int i = 0; i < nIn; ++i) writeEq(L"EQIN", i, g_engine->GetInputChannel(i).eq);
+    for (int o = 0; o < nOut; ++o) writeEq(L"EQOUT", o, g_engine->GetOutputChannel(o).eq);
     out << L"MASTER 0 " << g_engine->GetMasterGain() << L" " << (g_engine->IsMasterMuted() ? 1 : 0) << L"\n";
     SaveLastPatchPath(filePath);
 }
@@ -1444,6 +1473,31 @@ static bool HandleMidiClick(HWND hwnd, POINT pt) {
     if (!PtInRect(&area, pt)) return false;
     MidiPanelClick(hwnd, pt, area, hm.scale, *g_midi);
     SaveMidiState(*g_midi);
+    if (MidiPanelDragging()) SetCapture(hwnd);   // scroll thumb drag
+    InvalidateRect(hwnd, nullptr, FALSE);
+    return true;
+}
+
+// Mouse move / button up / wheel for the MIDI scroll bars
+static bool HandleMidiMouse(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (!MidiVisible()) return false;
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    const HeaderMetrics hm = ComputeHeader(rc);
+    const RECT area = MidiArea(rc, hm);
+    if (msg == WM_MOUSEWHEEL) {
+        POINT pt = { (short)LOWORD(lParam), (short)HIWORD(lParam) };
+        ScreenToClient(hwnd, &pt);
+        if (!MidiPanelWheel(pt, area, hm.scale, (short)HIWORD(wParam))) return false;
+    } else if (!MidiPanelDragging()) {
+        return false;
+    } else if (msg == WM_MOUSEMOVE) {
+        POINT pt = { (short)LOWORD(lParam), (short)HIWORD(lParam) };
+        MidiPanelDrag(pt, area, hm.scale);
+    } else {   // WM_LBUTTONUP
+        MidiPanelEndDrag();
+        ReleaseCapture();
+    }
     InvalidateRect(hwnd, nullptr, FALSE);
     return true;
 }
@@ -1646,6 +1700,7 @@ static LRESULT CALLBACK MixerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 bool isInput = (i < IN_COUNT());
                 int idx = isInput ? i : (i - IN_COUNT());
                 const StripLayout& s = strips[i];
+                if (i != MASTER_STRIP() && PtInRect(&s.panel, pt)) DisplaySelectAudio(isInput, idx);
 
                 if (PtInRect(&s.deviceBtn, pt) && i != MASTER_STRIP()) {
                     POINT screenPt = { s.deviceBtn.left, s.deviceBtn.bottom };
@@ -1735,7 +1790,11 @@ static LRESULT CALLBACK MixerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             if (PtInRect(&g_addOutBtn, pt)) { AddAllStrips(false); InvalidateRect(hwnd, nullptr, FALSE); return 0; }
             break;
         }
+        case WM_MOUSEWHEEL:
+            if (HandleMidiMouse(hwnd, msg, wParam, lParam)) return 0;
+            break;
         case WM_MOUSEMOVE: {
+            if (HandleMidiMouse(hwnd, msg, wParam, lParam)) return 0;
             if (g_draggingFaderStrip < 0) {
                 // Hover feedback: full device name appears in the header hint
                 POINT hpt = { (short)LOWORD(lParam), (short)HIWORD(lParam) };
@@ -1803,6 +1862,7 @@ static LRESULT CALLBACK MixerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
             return 0;
         }
         case WM_LBUTTONUP: {
+            if (HandleMidiMouse(hwnd, msg, wParam, lParam)) return 0;
             if (g_draggingFaderStrip >= 0) {
                 g_draggingFaderStrip = -1;
                 ReleaseCapture();
