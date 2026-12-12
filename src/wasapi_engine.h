@@ -9,6 +9,7 @@
 #include <cstdint>
 #include "bridge_ipc.h"
 #include "eq.h"
+#include "gate.h"
 
 // ASIO channel layout exposed to the host (Reaper):
 //   Inputs : N IN strips (incl. Return), each L/R  -> 2N mono input channels
@@ -52,6 +53,9 @@ struct InputChannelConfig {
     // Per-strip EQ on the monitoring path only (what reaches the OUT strips);
     // the signal sent to the DAW stays clean.
     EqParams eq;
+
+    // Noise gate on the monitoring path and the meters (VIBE page of the display)
+    GateParams gate;
     // Note: for the Return strip the inputDeviceIndex indexes the OUTPUT device
     // list instead, because the Return strip captures the loopback of a render
     // endpoint. The Return strip is always the LAST input strip.
@@ -252,6 +256,7 @@ private:
     std::atomic<unsigned long long> m_statGlitchIn[MAX_INPUTS] = {};   // per input
     std::atomic<unsigned> m_statGapUs{0};     // longest pause between engine loop turns (last window)
     std::atomic<bool> m_dumpRequest{false};
+    std::atomic<int> m_dumpIn{0};
     std::array<std::atomic<bool>, MAX_INPUTS> m_inExcl{};
     std::array<std::atomic<bool>, MAX_OUTPUTS> m_outExcl{};
     std::atomic<uint32_t> m_rate{48000};

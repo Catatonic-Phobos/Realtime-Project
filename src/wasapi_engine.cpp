@@ -483,6 +483,14 @@ void WasapiEngine::DeviceWatcherLoop() {
             }
         }
         if (GetFileAttributesW(dumpFlag.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            // the flag's first character (0-9) picks the IN strip to record, default 0
+            int which = 0;
+            if (HANDLE hf = CreateFileW(dumpFlag.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr); hf != INVALID_HANDLE_VALUE) {
+                char c = 0; DWORD n = 0;
+                if (ReadFile(hf, &c, 1, &n, nullptr) && n == 1 && c >= '0' && c <= '9') which = c - '0';
+                CloseHandle(hf);
+            }
+            m_dumpIn.store(which);
             DeleteFileW(dumpFlag.c_str());
             m_dumpRequest.store(true);
         }
@@ -1029,11 +1037,14 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
         // diagnostic recorder state (see WriteFloatWav)
         constexpr size_t kDumpFrames = 480000;   // 10 s at 48 kHz
         bool dumpActive = false;
+        int dumpIn = 0;
         size_t dumpRetPos = 0, dumpOutPos = 0;
         ULONGLONG dumpStart = 0;
         std::vector<float> dumpRet, dumpOut;
         const std::wstring dumpDir = dbglog::TempPath(L"");
         EqState eqIn[MAX_INPUTS], eqOut[MAX_OUTPUTS];
+        GateState gateIn[MAX_INPUTS];
+        std::vector<float> gateG;
         auto lastBeat = std::chrono::steady_clock::now();
         // Opening a stream in exclusive mode changes the endpoint format, and
         // Windows reports that as a device change. Reacting to our own open
@@ -1049,6 +1060,9 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
         size_t asioInPendingSinceBeat[MAX_INPUTS] = {};
         unsigned long long devStarved[MAX_OUTPUTS] = {};   // output buffer found empty
         unsigned long long capGlitch[MAX_INPUTS] = {};     // capture discontinuities
+        unsigned long long capGlitchBeat[MAX_INPUTS] = {};   // capGlitch at the previous 2 s beat
+        int capBadBeats[MAX_INPUTS] = {};                     // consecutive beats with a glitch on nearly every packet
+        std::chrono::steady_clock::time_point capHealAt[MAX_INPUTS] = {};
 
         LARGE_INTEGER qpcFreq, qpcPrev = {};
         QueryPerformanceFrequency(&qpcFreq);
@@ -1076,6 +1090,7 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                 dumpOut.assign(kDumpFrames * 2, 0.0f);
                 dumpRetPos = dumpOutPos = 0;
                 dumpStart = GetTickCount64();
+                dumpIn = m_dumpIn.load();
                 dumpActive = true;
             }
             if (dumpActive && (GetTickCount64() - dumpStart > 12000 ||
@@ -1145,6 +1160,24 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                     asioPopSinceBeat[o] = 0;
                 }
               }
+                // Watchdog: a capture that flags a discontinuity on nearly every packet
+                // (seen after loading a saved patch) is stuck in a bad state; closing it lets
+                // openStreams() bring it back up clean, like deleting and re-adding the strip.
+                for (int i = 0; i < numIn; ++i) {
+                    const unsigned long long d = capGlitch[i] - capGlitchBeat[i];
+                    capGlitchBeat[i] = capGlitch[i];
+                    capBadBeats[i] = (captures[i].capture && d >= 300) ? capBadBeats[i] + 1 : 0;
+                    const auto nowT = std::chrono::steady_clock::now();
+                    if (capBadBeats[i] >= 2 && nowT - capHealAt[i] > std::chrono::seconds(30)) {
+                        capHealAt[i] = nowT;
+                        capBadBeats[i] = 0;
+                        dbglog::Errorf("IN %d: capture flagged %llu discontinuities in 2 s, reopening its stream", i + 1, d);
+                        if (captures[i].client) captures[i].client->Stop();
+                        if (captures[i].capture) { captures[i].capture->Release(); captures[i].capture = nullptr; }
+                        if (captures[i].client) { captures[i].client->Release(); captures[i].client = nullptr; }
+                        captures[i].deviceIdx = -1;
+                    }
+                }
             }
             openStreams();
 
@@ -1258,6 +1291,9 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                                     // the endpoint's channel stream
                                     int off = captures[i].offset * 2;
                                     if (off + 1 >= ch) off = 0;
+                                    if (gateG.size() < numFrames) gateG.resize(numFrames);
+                                    const float gThr = GateThresholdLin(m_inputs[i].gate.preset);
+                                    bool gateShut = false;
                                     for (UINT32 f = 0; f < numFrames; ++f) {
                                         float l = src[f * ch + off];
                                         float r = (ch > off + 1) ? src[f * ch + off + 1] : l;
@@ -1269,13 +1305,16 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                                         }
                                         if (tapKind == 0 && tapIdx == i)
                                             m_tapBuf[tapPos++ % kTapFrames] = tapCh ? r : l;
-                                        if (dumpActive && i == 0 && dumpRetPos < kDumpFrames) {
+                                        if (dumpActive && i == dumpIn && dumpRetPos < kDumpFrames) {
                                             dumpRet[dumpRetPos * 2] = l;
                                             dumpRet[dumpRetPos * 2 + 1] = r;
                                             ++dumpRetPos;
                                         }
-                                        pL = std::max(pL, std::fabs(l));
-                                        pR = std::max(pR, std::fabs(r));
+                                        const float g = gateIn[i].Step(std::max(std::fabs(l), std::fabs(r)), gThr, (float)masterRate);
+                                        gateG[f] = g;
+                                        if (g < 1.0f) gateShut = true;
+                                        pL = std::max(pL, std::fabs(l) * g);
+                                        pR = std::max(pR, std::fabs(r) * g);
                                         tempIn[f * 2] = m_inputs[i].mutedL ? 0.0f : (l * m_inputs[i].gainL);
                                         tempIn[f * 2 + 1] = m_inputs[i].mutedR ? 0.0f : (r * m_inputs[i].gainR);
                                         maxPeakSinceBeat[i][0] = std::max(maxPeakSinceBeat[i][0], std::fabs(tempIn[f * 2]));
@@ -1285,9 +1324,11 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                                         // EQ only on the copy that goes to the OUT strips;
                                         // the DAW feed below stays untouched
                                         eqIn[i].Update(m_inputs[i].eq, (double)masterRate);
-                                        if (eqIn[i].Active()) {
+                                        if (eqIn[i].Active() || gateShut) {
                                             eqTmp.assign(tempIn.begin(), tempIn.begin() + (size_t)numFrames * 2);
-                                            eqIn[i].Process(eqTmp.data(), numFrames);
+                                            if (gateShut)
+                                                for (UINT32 f = 0; f < numFrames; ++f) { eqTmp[f * 2] *= gateG[f]; eqTmp[f * 2 + 1] *= gateG[f]; }
+                                            if (eqIn[i].Active()) eqIn[i].Process(eqTmp.data(), numFrames);
                                             captures[i].ring.Push(eqTmp.data(), numFrames);
                                         } else {
                                             captures[i].ring.Push(tempIn.data(), numFrames);

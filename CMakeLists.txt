@@ -173,3 +173,10 @@ target_link_libraries(layout_test PRIVATE ole32 uuid avrt mmdevapi user32 winmm 
 add_executable(pin_test EXCLUDE_FROM_ALL tests/pin_test.cpp src/wasapi_engine.cpp)
 target_include_directories(pin_test PRIVATE src)
 target_link_libraries(pin_test PRIVATE ole32 uuid avrt mmdevapi user32 winmm shell32 ws2_32)
+
+# Noise gate self-test (build on demand: --target gate_test)
+add_executable(gate_test EXCLUDE_FROM_ALL tests/gate_test.cpp)
+target_include_directories(gate_test PRIVATE src)
+
+# WAV level reader for the dump recorder (build on demand: --target wav_level)
+add_executable(wav_level EXCLUDE_FROM_ALL tests/wav_level.cpp)

@@ -130,6 +130,14 @@ int wmain(int argc, wchar_t** argv) {
             Render(e, 1920, 1010, p1);
             q = EqParams();
         }
+        {   // VIBE page, Hi-Tech selected
+            e.GetInputChannel(1).gate.preset = 1;
+            DisplaySelectAudio(true, 1);
+            DisplaySetPageForTest(3);
+            swprintf_s(p1, L"%s\\view_display_vibe.bmp", argv[1]);
+            Render(e, 1920, 1010, p1);
+            e.GetInputChannel(1).gate = GateParams();
+        }
         DisplaySetPageForTest(0);
     }
     MidiPanelSetViewForTest(8, 5, 5, 2);   // scrolled to the end of both groups

@@ -1186,6 +1186,7 @@ static bool LoadRoutesFromFile(WasapiEngine* engine, const wchar_t* filePath) {
         // Files without EQ lines mean "no EQ", not "keep what was set before"
         for (int i = 0; i < engine->NumInputs(); ++i) engine->GetInputChannel(i).eq = EqParams();
         for (int o = 0; o < nOut; ++o) engine->GetOutputChannel(o).eq = EqParams();
+        for (int i = 0; i < engine->NumInputs(); ++i) engine->GetInputChannel(i).gate = GateParams();
         while (std::getline(in, line)) {
             std::wistringstream iss(line);
             std::wstring type;
@@ -1258,6 +1259,9 @@ static bool LoadRoutesFromFile(WasapiEngine* engine, const wchar_t* filePath) {
                     if (type == L"EQIN") engine->GetInputChannel(idx).eq = e;
                     else engine->GetOutputChannel(idx).eq = e;
                 }
+            } else if (type == L"GATEIN" && idx >= 0 && idx < engine->NumInputs()) {
+                int p = 0;
+                if (iss >> p) engine->GetInputChannel(idx).gate.preset = std::clamp(p, 0, 1);
             } else if (type == L"MASTER") {
                 float mg = 0.8f; int mm = 0;
                 iss >> mg >> mm;
@@ -1411,6 +1415,7 @@ static void SaveRoutesDialog(HWND hwnd) {
         out << L"\n";
     };
     for (int i = 0; i < nIn; ++i) writeEq(L"EQIN", i, g_engine->GetInputChannel(i).eq);
+    for (int i = 0; i < nIn; ++i) out << L"GATEIN " << i << L" " << g_engine->GetInputChannel(i).gate.preset << L"\n";
     for (int o = 0; o < nOut; ++o) writeEq(L"EQOUT", o, g_engine->GetOutputChannel(o).eq);
     out << L"MASTER 0 " << g_engine->GetMasterGain() << L" " << (g_engine->IsMasterMuted() ? 1 : 0) << L"\n";
     SaveLastPatchPath(filePath);

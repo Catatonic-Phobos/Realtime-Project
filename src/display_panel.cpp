@@ -89,7 +89,7 @@ void DrawBtn(const Btn& b, const wchar_t* label, bool active, bool dim = false) 
 }
 
 // ---- State -----------------------------------------------------------------
-enum Page { PAGE_HOME = 0, PAGE_DEVICE = 1, PAGE_EQ = 2 };
+enum Page { PAGE_HOME = 0, PAGE_DEVICE = 1, PAGE_EQ = 2, PAGE_VIBE = 3 };
 struct Selection { int kind = -1; int idx = 0; };   // 0 audio IN, 1 audio OUT, 2 midi IN, 3 midi OUT
 
 WasapiEngine* g_audio = nullptr;
@@ -111,7 +111,7 @@ Selection g_nameFor;
 ULONGLONG g_nameAt = 0;
 
 // layout hit boxes (LCD coordinates)
-Btn kSoft[3], kTunerBtn[2], kEqBtn, kEqOn, kEqFlat;
+Btn kSoft[4], kTunerBtn[2], kEqBtn, kEqOn, kEqFlat, kVibe[2];
 int g_cx0 = 22, g_cx1 = 156, g_cy0 = 12, g_cy1 = 40;   // EQ curve area (exclusive end)
 int g_eqBand = 0;                                       // selected band
 int g_eqDrag = -1;                                      // band being dragged
@@ -229,9 +229,10 @@ void EqDragTo(int x, int y) {
 // Spreads the rows of a page over the spare height of a taller display
 void Layout() {
     g_ex = std::max(0, H - 64);
-    kSoft[0] = { 0, H - 9, 40, 9 };
-    kSoft[1] = { 40, H - 9, 40, 9 };
-    kSoft[2] = { 80, H - 9, 40, 9 };
+    const int sw = std::min(40, W / 4);
+    for (int k = 0; k < 4; ++k) kSoft[k] = { k * sw, H - 9, sw, 9 };
+    kVibe[0] = { 6, 11 + g_ex / 4, W - 12, 18 };
+    kVibe[1] = { 6, 31 + g_ex * 3 / 4, W - 12, 18 };
     kEqOn = { W - 34, 0, 32, 9 };
     kEqFlat = { W - 72, 0, 36, 9 };
     g_cx0 = 22; g_cx1 = W - 4; g_cy0 = 12; g_cy1 = H - 24;
@@ -426,17 +427,44 @@ void PageEq() {
     TextR(W - 2, H - 20, L"WHEEL=Q", DIM);
 }
 
+GateParams* CurGate() {
+    if (!g_audio || g_sel.kind != 0) return nullptr;
+    return &g_audio->GetInputChannel(g_sel.idx).gate;
+}
+
+void DrawVibeBlock(const Btn& b, const wchar_t* name, const wchar_t* sub, bool active) {
+    if (active) {
+        FillR(b.x, b.y, b.w, b.h, ON);
+        TextC(b.x + b.w / 2, b.y + 2, name, OFF);
+        TextC(b.x + b.w / 2, b.y + 10, sub, OFF);
+    } else {
+        FrameR(b.x, b.y, b.w, b.h, DIM);
+        TextC(b.x + b.w / 2, b.y + 2, name, ON);
+        TextC(b.x + b.w / 2, b.y + 10, sub, DIM);
+    }
+}
+
+void PageVibe() {
+    Text(2, 1, StripTitle() + L" VIBE", ON);
+    GateParams* gp = CurGate();
+    if (!gp) { TextC(W / 2, H / 2 - 5, L"VIBE: IN STRIPS ONLY", DIM); return; }
+    DrawVibeBlock(kVibe[0], L"Old/IS/KOOl", L"VINTAGE STUDIO -60DB", gp->preset == (int)Vibe::Vintage);
+    DrawVibeBlock(kVibe[1], L"H1-SocietY", L"HI-TECH STUDIO -38DB", gp->preset == (int)Vibe::HiTech);
+}
+
 void Render(ULONGLONG now) {
     std::fill(std::begin(g_fb), std::end(g_fb), (uint8_t)OFF);
     Layout();
     if (g_page == PAGE_HOME) PageHome();
     else if (g_page == PAGE_EQ) PageEq();
+    else if (g_page == PAGE_VIBE) PageVibe();
     else PageDevice(now);
     // Softkeys
     FillR(0, H - 10, W, 1, DIM);
     DrawBtn(kSoft[0], L"HOME", g_page == PAGE_HOME, g_page != PAGE_HOME);
     DrawBtn(kSoft[1], L"DEVICE", g_page == PAGE_DEVICE, g_page != PAGE_DEVICE);
     DrawBtn(kSoft[2], L"EQ", g_page == PAGE_EQ, g_page != PAGE_EQ);
+    DrawBtn(kSoft[3], L"VIBE", g_page == PAGE_VIBE, g_page != PAGE_VIBE);
 }
 
 struct View { int f, ox, oy; };
@@ -463,7 +491,7 @@ void DisplaySetEngines(WasapiEngine* audio, MidiEngine* midi) { g_audio = audio;
 void DisplaySelectAudio(bool isInput, int idx) {
     const bool same = g_sel.kind == (isInput ? 0 : 1) && g_sel.idx == idx;
     if (!same) { TunerOff(); g_sel = { isInput ? 0 : 1, idx }; }
-    if (g_page != PAGE_EQ) g_page = PAGE_DEVICE;   // the EQ page follows the clicked strip
+    if (g_page != PAGE_EQ && g_page != PAGE_VIBE) g_page = PAGE_DEVICE;   // EQ and VIBE follow the clicked strip
 }
 
 void DisplaySelectMidi(bool isInput, int idx) {
@@ -473,7 +501,7 @@ void DisplaySelectMidi(bool isInput, int idx) {
     g_page = PAGE_DEVICE;   // MIDI strips have no EQ
 }
 
-void DisplaySetPageForTest(int page) { g_page = page == 2 ? PAGE_EQ : page ? PAGE_DEVICE : PAGE_HOME; }
+void DisplaySetPageForTest(int page) { g_page = page == 3 ? PAGE_VIBE : page == 2 ? PAGE_EQ : page ? PAGE_DEVICE : PAGE_HOME; }
 
 void DrawDisplay(Graphics& g, const RECT& area, float scale) {
     View v{};
@@ -518,6 +546,14 @@ bool DisplayClick(POINT pt, const RECT& area) {
     if (In(kSoft[0], x, y)) { TunerOff(); g_page = PAGE_HOME; return true; }
     if (In(kSoft[1], x, y)) { g_page = PAGE_DEVICE; return true; }
     if (In(kSoft[2], x, y)) { if (CurEq()) g_page = PAGE_EQ; return true; }
+    if (In(kSoft[3], x, y)) { g_page = PAGE_VIBE; return true; }
+    if (g_page == PAGE_VIBE) {
+        if (GateParams* gp = CurGate()) {
+            if (In(kVibe[0], x, y)) gp->preset = (int)Vibe::Vintage;
+            else if (In(kVibe[1], x, y)) gp->preset = (int)Vibe::HiTech;
+        }
+        return true;
+    }
     if (g_page == PAGE_EQ && CurEq()) {
         EqParams& e = *CurEq();
         if (In(kEqOn, x, y)) { e.on = !e.on; return true; }

@@ -1,4 +1,4 @@
-Patchb@y (Realtime Project) 1.5.8 beta
+Patchb@y (Realtime Project) 1.5.9 beta
 ======================================
 
 REALTIMEProject: AUDIO and MIDI in one window
@@ -23,6 +23,10 @@ REALTIMEProject: AUDIO and MIDI in one window
 - EQ: 8 fixed bands (33, 66, 333, 666, 1111, 3333, 6666, 11111 Hz) per strip,
   on the monitoring path only (IN to its OUTs, OUT before its fader and the
   Master); the signal sent to the DAW stays clean. Saved in the .patchbay file.
+- VIBE (display page, IN strips only): noise gate per input, no added latency.
+  Old/IS/KOOl (Vintage Studio) -60 dB, H1-SocietY (Hi-Tech Studio) -38 dB. It is
+  a smooth downward expander on the monitoring path and the strip meter; the
+  signal sent to the DAW stays clean. Saved in the .patchbay file.
 - IN 1 and OUT 1 are fixed to the VB-Audio Virtual Cable endpoints when the
   VB-Cable is installed (found by the adapter name, so renamed endpoints still
   match). Other strips are free.
