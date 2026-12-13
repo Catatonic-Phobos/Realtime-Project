@@ -229,8 +229,7 @@ void EqDragTo(int x, int y) {
 // Spreads the rows of a page over the spare height of a taller display
 void Layout() {
     g_ex = std::max(0, H - 64);
-    const int sw = std::min(40, W / 4);
-    for (int k = 0; k < 4; ++k) kSoft[k] = { k * sw, H - 9, sw, 9 };
+    for (int k = 0; k < 4; ++k) kSoft[k] = { k * W / 4, H - 9, (k + 1) * W / 4 - k * W / 4, 9 };   // full width
     kVibe[0] = { 6, 11 + g_ex / 4, W - 12, 18 };
     kVibe[1] = { 6, 31 + g_ex * 3 / 4, W - 12, 18 };
     kEqOn = { W - 34, 0, 32, 9 };
