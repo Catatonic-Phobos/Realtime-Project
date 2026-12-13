@@ -2,7 +2,7 @@
 
 Mixer / patchbay de áudio e roteador MIDI para Windows, com driver ASIO virtual.
 
-**[Baixar a versão mais recente](https://github.com/Catatonic-Phobos/Realtime-Project/releases/latest)** (1.5 beta)
+**[Baixar a versão mais recente](https://github.com/Catatonic-Phobos/Realtime-Project/releases/latest)** (1.6)
 
 ## O que faz
 
