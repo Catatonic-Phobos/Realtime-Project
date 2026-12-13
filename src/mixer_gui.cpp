@@ -37,7 +37,7 @@ static bool g_trackMouseLeave = false;
 
 // ---- Top menu bar (File / Settings / Theme / Skin / Help) ----
 constexpr int kMenuBarCount = 4;
-static const wchar_t* kMenuTitles[kMenuBarCount] = { L"File", L"Settings", L"Skin", L"Help" };
+static const int kMenuTitles[kMenuBarCount] = { T_MenuFile, T_MenuSettings, T_MenuSkin, T_MenuHelp };
 static RECT g_menuBtnRects[kMenuBarCount];
 static int g_menuHover = -1;  // menu title under the cursor
 static int g_menuOpen = -1;   // menu title whose popup is open
@@ -329,10 +329,12 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
         // PERF: MeasureString for the fixed menu titles, cached per scale.
         static REAL cachedW[kMenuBarCount] = {};
         static float cachedScale = 0.0f;
-        if (cachedScale != hm.scale) {
+        static int cachedLang = -1;
+        if (cachedScale != hm.scale || cachedLang != g_lang) {
+            cachedLang = g_lang;
             for (int i = 0; i < kMenuBarCount; ++i) {
                 RectF measured;
-                g.MeasureString(kMenuTitles[i], -1, &btnFont, PointF(0, 0), &measured);
+                g.MeasureString(TR(kMenuTitles[i]), -1, &btnFont, PointF(0, 0), &measured);
                 cachedW[i] = measured.Width;
             }
             cachedScale = hm.scale;
@@ -352,7 +354,7 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
             sfMenu.SetAlignment(StringAlignmentCenter);
             sfMenu.SetLineAlignment(StringAlignmentCenter);
             SolidBrush menuTextBrush(active ? Color(255, 240, 244, 250) : Color(255, 196, 202, 214));
-            g.DrawString(kMenuTitles[i], -1, &btnFont, titleBox, &sfMenu, &menuTextBrush);
+            g.DrawString(TR(kMenuTitles[i]), -1, &btnFont, titleBox, &sfMenu, &menuTextBrush);
             mx += w + (REAL)(int)(2 * hm.scale);
         }
 
@@ -1069,15 +1071,15 @@ static void ShowMenuBarMenu(HWND hwnd, int menuIdx) {
 
     switch (menuIdx) {
         case 0: // File
-            add(L"Save Config", 1001);
-            add(L"Load Config", 1002);
-            add(L"Update", 1003);
+            add(TR(T_SaveConfig), 1001);
+            add(TR(T_LoadConfig), 1002);
+            add(TR(T_TrayCheck), 1003);
             sep();
-            add(L"Exit", 1004);
+            add(TR(T_TrayExit), 1004);
             break;
         case 1: { // Settings
-            add(L"Rename Soundcards", 1101);
-            add(L"Start with Windows", 1102, AutostartEnabled());
+            add(TR(T_RenameCards), 1101);
+            add(TR(T_StartWithWindows), 1102, AutostartEnabled());
             sep();
             // Language submenu: native names, checkmark marks the active one.
             // Parent row is owner-drawn through the same g_menuItems index.
@@ -1091,11 +1093,11 @@ static void ShowMenuBarMenu(HWND hwnd, int menuIdx) {
                             (LPCWSTR)(intptr_t)(g_menuItems.size() - 1));
             }
             sep();
-            add(L"Panic / Restart", 1103);
+            add(TR(T_Panic), 1103);
             break;
         }
         case 2: // Skin
-            add(L"Default", 1301, g_skin == SKIN_CLASSIC);
+            add(TR(T_SkinDefault), 1301, g_skin == SKIN_CLASSIC);
             add(L"Ratpajama", 1302, g_skin == SKIN_RATPAJAMA);
             break;
         case 3: // Help (placeholder for now)
@@ -1355,13 +1357,23 @@ static bool LoadRoutesFromFile(WasapiEngine* engine, const wchar_t* filePath) {
     return true;
 }
 
+// Double-NUL terminated filter list in the current language
+static std::wstring PatchFileFilter() {
+    std::wstring f = TR(T_PatchFiles);
+    f += L" (*.patchbay)"; f += L'\0'; f += L"*.patchbay"; f += L'\0';
+    f += TR(T_AllFiles);
+    f += L" (*.*)"; f += L'\0'; f += L"*.*"; f += L'\0';
+    return f;
+}
+
 static void SaveRoutesDialog(HWND hwnd) {
     if (!g_engine) return;
     wchar_t filePath[MAX_PATH] = L"rotas.patchbay";
     OPENFILENAMEW ofn = {};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = hwnd;
-    ofn.lpstrFilter = L"Patchbay Files (*.patchbay)\0*.patchbay\0All Files (*.*)\0*.*\0";
+    const std::wstring filter = PatchFileFilter();
+    ofn.lpstrFilter = filter.c_str();
     ofn.lpstrFile = filePath;
     ofn.nMaxFile = MAX_PATH;
     ofn.lpstrDefExt = L"patchbay";
@@ -1427,7 +1439,8 @@ static void LoadRoutesDialog(HWND hwnd) {
     OPENFILENAMEW ofn = {};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = hwnd;
-    ofn.lpstrFilter = L"Patchbay Files (*.patchbay)\0*.patchbay\0All Files (*.*)\0*.*\0";
+    const std::wstring filter = PatchFileFilter();
+    ofn.lpstrFilter = filter.c_str();
     ofn.lpstrFile = filePath;
     ofn.nMaxFile = MAX_PATH;
     ofn.Flags = OFN_FILEMUSTEXIST;

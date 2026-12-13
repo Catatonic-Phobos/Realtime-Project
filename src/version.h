@@ -3,6 +3,6 @@
 // Single source of truth for the product version. Keep in sync with
 // installer/patchbay.nsi (!define PRODUCT_VERSION) and the git tag.
 #define PATCHBAY_VERSION_A 1
-#define PATCHBAY_VERSION_B 5
-#define PATCHBAY_VERSION_C 10
-#define PATCHBAY_VERSION_W L"1.5.10"
+#define PATCHBAY_VERSION_B 6
+#define PATCHBAY_VERSION_C 0
+#define PATCHBAY_VERSION_W L"1.6.0"

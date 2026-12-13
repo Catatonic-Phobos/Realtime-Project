@@ -1,5 +1,5 @@
-Patchb@y (Realtime Project) 1.5.10 beta
-=======================================
+Patchb@y (Realtime Project) 1.6.0 beta
+======================================
 
 REALTIMEProject: AUDIO and MIDI in one window
 ---------------------------------------------

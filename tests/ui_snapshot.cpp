@@ -147,6 +147,13 @@ int wmain(int argc, wchar_t** argv) {
         swprintf_s(path, L"%s\\view_%s.bmp", argv[1], v.name);
         Render(e, v.w, v.h, path);
     }
+    for (int l = 0; l < kLangCount; ++l) {   // menu bar in every language, smallest window
+        g_lang = l; g_showAudio = true; g_showMidi = true; g_skin = 0;
+        wchar_t path[MAX_PATH];
+        swprintf_s(path, L"%s\\lang_%d.bmp", argv[1], l);
+        Render(e, 1130, 540, path);
+    }
+    g_lang = 0;
     return 0;
 }
 

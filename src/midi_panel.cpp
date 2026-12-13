@@ -209,7 +209,7 @@ void ShowChannelMenu(HWND hwnd, MidiEngine& midi, int in, int out, bool adding, 
 
 std::wstring NetLabel(const MidiEngine& midi, int netPort) {
     std::wstring label = L"RTP-MIDI " + std::to_wstring(midi.GetNetworkPort(netPort));
-    if (midi.GetNetworkState(netPort) == MidiEngine::NetState::PortBusy) label += L" (UDP busy)";
+    if (midi.GetNetworkState(netPort) == MidiEngine::NetState::PortBusy) label += std::wstring(L" ") + TR(T_UdpBusy);
     return label;
 }
 

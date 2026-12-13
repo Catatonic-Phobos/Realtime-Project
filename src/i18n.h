@@ -52,6 +52,19 @@ enum {
     T_RemoveOutStrip, // "-" button tooltip (output group)
     T_AddAllStrips,   // right-click on "+" (input group)
     T_AddAllOutStrips,// right-click on "+" (output group)
+    T_MenuFile,
+    T_MenuSettings,
+    T_MenuSkin,
+    T_MenuHelp,
+    T_SaveConfig,
+    T_LoadConfig,
+    T_RenameCards,
+    T_StartWithWindows,
+    T_Panic,
+    T_SkinDefault,
+    T_PatchFiles,
+    T_AllFiles,
+    T_UdpBusy,
     T_StringCount
 };
 
@@ -211,6 +224,40 @@ inline const wchar_t* const kStrings[T_StringCount][kLangCount] = {
       L"Alle Ausgangskanalpaare hinzufügen", L"Добавить все пары выходных каналов",
       L"添加所有输出声道对", L"すべての出力チャンネルペアを追加",
       L"إضافة جميع أزواج قنوات الإخراج", L"सभी आउटपुट चैनल जोड़े जोड़ें" },
+    // T_MenuFile
+    { L"File", L"Arquivo", L"Archivo", L"Fichier", L"Datei", L"Файл", L"文件", L"ファイル", L"ملف", L"फ़ाइल" },
+    // T_MenuSettings
+    { L"Settings", L"Configurações", L"Ajustes", L"Réglages", L"Einstellungen", L"Настройки", L"设置", L"設定", L"الإعدادات", L"सेटिंग्स" },
+    // T_MenuSkin
+    { L"Skin", L"Aparência", L"Apariencia", L"Apparence", L"Design", L"Оформление", L"皮肤", L"スキン", L"المظهر", L"स्किन" },
+    // T_MenuHelp
+    { L"Help", L"Ajuda", L"Ayuda", L"Aide", L"Hilfe", L"Справка", L"帮助", L"ヘルプ", L"مساعدة", L"सहायता" },
+    // T_SaveConfig
+    { L"Save Config", L"Salvar configuração", L"Guardar configuración", L"Enregistrer la configuration",
+      L"Konfiguration speichern", L"Сохранить конфигурацию", L"保存配置", L"設定を保存", L"حفظ الإعداد", L"कॉन्फ़िग सहेजें" },
+    // T_LoadConfig
+    { L"Load Config", L"Carregar configuração", L"Cargar configuración", L"Charger une configuration",
+      L"Konfiguration laden", L"Загрузить конфигурацию", L"加载配置", L"設定を読み込む", L"تحميل الإعداد", L"कॉन्फ़िग लोड करें" },
+    // T_RenameCards
+    { L"Rename Soundcards", L"Renomear placas de som", L"Renombrar tarjetas de sonido", L"Renommer les cartes son",
+      L"Soundkarten umbenennen", L"Переименовать звуковые карты", L"重命名声卡", L"サウンドカードの名前を変更", L"إعادة تسمية بطاقات الصوت", L"साउंड कार्ड का नाम बदलें" },
+    // T_StartWithWindows
+    { L"Start with Windows", L"Iniciar com o Windows", L"Iniciar con Windows", L"Démarrer avec Windows",
+      L"Mit Windows starten", L"Запускать с Windows", L"开机时启动", L"Windows と同時に起動", L"البدء مع ويندوز", L"Windows के साथ शुरू करें" },
+    // T_Panic
+    { L"Panic / Restart", L"Pânico / Reiniciar", L"Pánico / Reiniciar", L"Panique / Redémarrer",
+      L"Panik / Neustart", L"Паника / Перезапуск", L"紧急重启", L"パニック / 再起動", L"طوارئ / إعادة تشغيل", L"पैनिक / रीस्टार्ट" },
+    // T_SkinDefault
+    { L"Default", L"Padrão", L"Predeterminado", L"Par défaut", L"Standard", L"По умолчанию", L"默认", L"標準", L"افتراضي", L"डिफ़ॉल्ट" },
+    // T_PatchFiles
+    { L"Patchbay Files", L"Arquivos Patchbay", L"Archivos Patchbay", L"Fichiers Patchbay", L"Patchbay-Dateien",
+      L"Файлы Patchbay", L"Patchbay 文件", L"Patchbay ファイル", L"ملفات Patchbay", L"Patchbay फ़ाइलें" },
+    // T_AllFiles
+    { L"All Files", L"Todos os arquivos", L"Todos los archivos", L"Tous les fichiers", L"Alle Dateien",
+      L"Все файлы", L"所有文件", L"すべてのファイル", L"كل الملفات", L"सभी फ़ाइलें" },
+    // T_UdpBusy
+    { L"(UDP busy)", L"(UDP ocupada)", L"(UDP ocupado)", L"(UDP occupé)", L"(UDP belegt)",
+      L"(UDP занят)", L"（UDP 占用）", L"（UDP 使用中）", L"(UDP مشغول)", L"(UDP व्यस्त)" },
 };
 
 inline const wchar_t* TR(int id) { return kStrings[id][g_lang]; }
