@@ -29,6 +29,7 @@ target_link_libraries(AsioMixer6Ch PRIVATE
 # PatchbayTray: autostart host process. Owns the WASAPI engine, the patchbay
 # state and the mixer GUI, and serves the ASIO driver over shared memory + pipe.
 add_executable(PatchbayTray WIN32
+    src/tray.rc
     src/tray_main.cpp
     src/ipc_server.cpp
     src/mixer_gui.cpp

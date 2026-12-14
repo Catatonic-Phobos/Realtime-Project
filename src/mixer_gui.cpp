@@ -1950,6 +1950,7 @@ void ShowMixerWindow(HWND parent, WasapiEngine* engine) {
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.lpszClassName = className;
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(1));  // src/tray.rc
     RegisterClassW(&wc);
 
     LoadViewPrefs(); // so the first window size already fits both panels

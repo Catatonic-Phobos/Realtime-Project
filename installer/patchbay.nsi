@@ -9,7 +9,7 @@ Unicode true
 !include "x64.nsh"
 
 !define PRODUCT_NAME      "Patchb@y"
-!define PRODUCT_VERSION   "1.6.1"
+!define PRODUCT_VERSION   "1.6.2"
 !define PRODUCT_PUBLISHER "Realtime Project"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Patchbay"
 
@@ -27,15 +27,17 @@ SetCompressor /SOLID lzma
 InstType "Full (recommended)"
 InstType "Minimal"
 
-VIProductVersion "1.6.1.0"
+VIProductVersion "1.6.2.0"
 VIAddVersionKey /LANG=1033 "ProductName" "Patchb@y"
-VIAddVersionKey /LANG=1033 "FileVersion" "1.6.1.0"
-VIAddVersionKey /LANG=1033 "ProductVersion" "1.6.1.0"
+VIAddVersionKey /LANG=1033 "FileVersion" "1.6.2.0"
+VIAddVersionKey /LANG=1033 "ProductVersion" "1.6.2.0"
 VIAddVersionKey /LANG=1033 "CompanyName" "Realtime Project"
 VIAddVersionKey /LANG=1033 "FileDescription" "Patchb@y Setup - Virtual Audio Patchbay"
 VIAddVersionKey /LANG=1033 "LegalCopyright" "(c) 2026 Realtime Project. VB-Cable by VB-Audio (downloaded at install time)."
 
 !define MUI_ABORTWARNING
+!define MUI_ICON "..\assets\favicon\favicon.ico"
+!define MUI_UNICON "..\assets\favicon\favicon.ico"
 !define MUI_STARTMENUPAGE_REGISTRY_ROOT "HKLM"
 !define MUI_STARTMENUPAGE_REGISTRY_KEY "Software\Patchbay"
 !define MUI_STARTMENUPAGE_REGISTRY_VALUENAME "StartMenuFolder"
