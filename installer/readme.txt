@@ -1,4 +1,4 @@
-Patchb@y (Realtime Project) 1.6.0
+Patchb@y (Realtime Project) 1.6.1
 =================================
 
 REALTIMEProject: AUDIO and MIDI in one window
@@ -18,6 +18,8 @@ REALTIMEProject: AUDIO and MIDI in one window
   MASTER button shows how many streams got it. Enable "Allow applications to
   take exclusive control" for each interface in Windows Sound > Properties >
   Advanced; a device that refuses it keeps working in shared mode.
+  VB-Audio virtual cables and the output the RETURN listens to always run
+  in shared mode, so Windows programs can play into them.
 - The display between the MIDI groups: HOME, and DEVICE for the strip you
   click (meters, TUNER for each side, EQ). Needs the MIDI panel visible.
 - EQ: 8 fixed bands (33, 66, 333, 666, 1111, 3333, 6666, 11111 Hz) per strip,

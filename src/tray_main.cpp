@@ -104,8 +104,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (msg == WM_APP_UPDATEFOUND) {
         g_updateAvailable = true;
         g_updateVer[0] = (int)wParam;
-        g_updateVer[1] = HIWORD(lParam);
-        g_updateVer[2] = LOWORD(lParam);
+        g_updateVer[1] = LOWORD(lParam);
+        g_updateVer[2] = HIWORD(lParam);
         swprintf_s(g_updateVersion, L"v%d.%d.%d", g_updateVer[0], g_updateVer[1], g_updateVer[2]);
         dbglog::Writef("tray: update found %ls", g_updateVersion);
         AskToUpdate();

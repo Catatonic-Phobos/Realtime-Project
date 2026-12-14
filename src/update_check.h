@@ -3,7 +3,7 @@
 #include <string>
 
 // Sent by the update checker to the tray window when a newer GitHub tag
-// exists. wParam = major, HIWORD(lParam) = minor, LOWORD(lParam) = patch.
+// exists. wParam = major, LOWORD(lParam) = minor, HIWORD(lParam) = patch.
 #define WM_APP_UPDATEFOUND (WM_APP + 2)
 // Sent by BeginSelfUpdate: installer downloaded and launched (the setup will
 // restart the tray), or the download failed. No payload.

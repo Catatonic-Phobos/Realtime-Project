@@ -819,10 +819,15 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
 
                     // Copy the device id under the lock (list may be refreshed concurrently)
                     std::wstring devId;
+                    // Virtual cables are routers, not interfaces: always Shared
+                    bool virtualCable = false;
                     {
                         std::lock_guard<std::mutex> lk(m_devicesMutex);
                         const auto& devList = isReturn ? m_outputDevices : m_inputDevices;
-                        if (devIdx >= 0 && devIdx < (int)devList.size()) devId = devList[devIdx].id;
+                        if (devIdx >= 0 && devIdx < (int)devList.size()) {
+                            devId = devList[devIdx].id;
+                            virtualCable = devList[devIdx].name.find(L"VB-Audio") != std::wstring::npos;
+                        }
                     }
 
                     if (!devId.empty()) {
@@ -842,7 +847,7 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                                     if (k != i && m_inputs[k].inputDeviceIndex == devIdx) alone = false;
                                 if (m_exclusive.load() && !isReturn && !alone)
                                     dbglog::Writef("openStreams: cap[%d] shared (endpoint used by more than one strip)", i);
-                                if (m_exclusive.load() && !isReturn && alone) {
+                                if (m_exclusive.load() && !isReturn && alone && !virtualCable) {
                                     const HRESULT hrX = excl::Open(pDev, &captures[i].client, masterRate, true,
                                                                    captures[i].channels, captures[i].fmt);
                                     opened = captures[i].exclusive = SUCCEEDED(hrX);
@@ -937,6 +942,9 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
             // Pass 0 reopens the strips whose device, pair or sharing changed.
             // Pass 1 gives a second try to strips that ended up without a stream
             // (the endpoint may have been held by a strip that was reopened later).
+            // The endpoint the Return strip loops back must stay Shared: in
+            // Exclusive, Windows programs cannot play into it and the Return is mute.
+            const int returnDev = numIn > 0 ? m_inputs[numIn - 1].inputDeviceIndex : -1;
             bool reopenedAny = false;
             for (int pass = 0; pass < 2; ++pass) {
             if (pass == 1 && !reopenedAny) break;
@@ -946,6 +954,7 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                 bool aloneNow = cfgOffset == 0;
                 for (int k = 0; k < numOut; ++k)
                     if (k != o && m_outputs[k].outputDeviceIndex == devIdx) aloneNow = false;
+                if (devIdx == returnDev) aloneNow = false;
                 const bool changed = devIdx != renders[o].deviceIdx || cfgOffset != renders[o].offset ||
                                      (devIdx >= 0 && aloneNow != renders[o].aloneAtOpen);
                 const bool retry = pass == 1 && devIdx >= 0 && !renders[o].render;
@@ -962,9 +971,13 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                     renders[o].exclusive = false;
 
                     std::wstring devId;
+                    bool virtualCable = false;
                     {
                         std::lock_guard<std::mutex> lk(m_devicesMutex);
-                        if (devIdx >= 0 && devIdx < (int)m_outputDevices.size()) devId = m_outputDevices[devIdx].id;
+                        if (devIdx >= 0 && devIdx < (int)m_outputDevices.size()) {
+                            devId = m_outputDevices[devIdx].id;
+                            virtualCable = m_outputDevices[devIdx].name.find(L"VB-Audio") != std::wstring::npos;
+                        }
                     }
 
                     if (!devId.empty()) {
@@ -982,9 +995,10 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                                 bool alone = cfgOffset == 0;
                                 for (int k = 0; k < numOut; ++k)
                                     if (k != o && m_outputs[k].outputDeviceIndex == devIdx) alone = false;
+                                if (devIdx == returnDev) alone = false;
                                 if (m_exclusive.load() && !alone)
-                                    dbglog::Writef("openStreams: rend[%d] shared (endpoint used by more than one strip)", o);
-                                if (m_exclusive.load() && alone) {
+                                    dbglog::Writef("openStreams: rend[%d] shared (endpoint also used by another strip or the Return)", o);
+                                if (m_exclusive.load() && alone && !virtualCable) {
                                     const HRESULT hrX = excl::Open(pDev, &renders[o].client, masterRate, false,
                                                                    renders[o].channels, renders[o].fmt);
                                     opened = renders[o].exclusive = SUCCEEDED(hrX);
