@@ -171,6 +171,15 @@ int wmain(int argc, wchar_t** argv) {
         Render(e, 1130, 540, path);
     }
     g_lang = 0;
+    {   // the layout of a small rig: 2 IN + Return, 3 OUT; padlock locked on OUT 2
+        while (e.NumInputs() > 3) e.RemoveInputStrip(e.NumInputs() - 2);
+        while (e.NumOutputs() > 3) e.RemoveOutputStrip(e.NumOutputs() - 1);
+        g_showAudio = true; g_showMidi = true; g_skin = 0;
+        e.GetOutputChannel(1).faderLock = true;
+        wchar_t path[MAX_PATH];
+        swprintf_s(path, L"%s\\view_small_rig.bmp", argv[1]);
+        Render(e, 1920, 1010, path);
+    }
     return 0;
 }
 

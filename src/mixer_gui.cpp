@@ -184,8 +184,8 @@ static void ComputeLayout(const RECT& rc, const HeaderMetrics& hm, StripLayout o
         st.muteBtnR = { rightX - btnW, st.monitorBtn.top, rightX + btnW, st.monitorBtn.bottom };
         {   // small padlock centred between M-L and M-R; above them when the strip is too narrow
             const int gap = st.muteBtnR.left - st.muteBtnL.right;
-            const bool between = gap >= (int)(12 * s);
-            const int sz = between ? (std::min)((int)(18 * s), gap - 4) : (int)(18 * s);
+            const bool between = gap >= (int)(16 * s);
+            const int sz = between ? (std::min)((int)(24 * s), gap - 2) : (int)(24 * s);
             const int cxm = (st.muteBtnL.right + st.muteBtnR.left) / 2;
             const int cym = (st.monitorBtn.top + st.monitorBtn.bottom) / 2;
             if (between) st.lockBtn = { cxm - sz / 2, cym - sz / 2, cxm + sz / 2, cym + sz / 2 };
@@ -503,7 +503,7 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
         // Engine state first: the fader caps, meters and the layer signature
         // all depend on it.
         float gainL = 0.8f, gainR = 0.8f;
-        bool mutedL = false, mutedR = false;
+        bool mutedL = false, mutedR = false, lockOn = false;
         float peakL = 0.0f, peakR = 0.0f;
         if (g_engine) {
             if (isMasterOut) {
@@ -522,6 +522,7 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
                 const auto& ch = g_engine->GetOutputChannel(idx);
                 gainL = ch.gainL; gainR = ch.gainR;
                 mutedL = ch.mutedL; mutedR = ch.mutedR;
+                lockOn = ch.faderLock;
                 peakL = ch.peakL; peakR = ch.peakR;
             }
         }
@@ -571,6 +572,7 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
             mix((UINT64)curOffset);
             mix(mutedL ? 1u : 0u);
             mix(mutedR ? 1u : 0u);
+            mix(lockOn ? 1u : 0u);   // the padlock is part of the cached chrome
             for (wchar_t c : title) mix(c);
             for (wchar_t c : devLabel) mix(c);
         }
@@ -669,21 +671,30 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
                 DrawStringFit(sg, L"M-L", btnFont, st.muteBtnL, textWhite, (int)(3 * s));
                 DrawStringFit(sg, L"M-R", btnFont, st.muteBtnR, textWhite, (int)(3 * s));
                 if (!isInput) {   // padlock: closed and lit = faders linked
-                    const bool lk = g_engine && g_engine->GetOutputChannel(idx).faderLock;
                     const RECT& b = st.lockBtn;
-                    const int bw = b.right - b.left, bh = b.bottom - b.top;
-                    SolidBrush plate(lk ? Color(255, 120, 72, 190) : Color(255, 55, 60, 68));
-                    DrawRoundRect(sg, b, std::max(2, (int)(3 * s)), &plate, nullptr);
-                    const Color ink = lk ? Color(255, 245, 240, 255) : Color(255, 170, 175, 185);
+                    const float sz = (float)(std::min)(b.right - b.left, b.bottom - b.top);
+                    const float cx = (b.left + b.right) * 0.5f, cy = (b.top + b.bottom) * 0.5f;
+                    SolidBrush plate(lockOn ? Color(255, 120, 72, 190) : Color(255, 55, 60, 68));
+                    DrawRoundRect(sg, b, std::max(2, (int)(4 * s)), &plate, nullptr);
+                    const Color ink = lockOn ? Color(255, 250, 246, 255) : Color(255, 175, 180, 190);
                     SolidBrush inkBrush(ink);
-                    Pen shackle(ink, std::max(1.0f, 1.6f * s));
-                    const int bodyW = bw * 11 / 20, bodyH = bh * 7 / 20;
-                    const int bx = b.left + (bw - bodyW) / 2, byy = b.top + bh * 10 / 20;
-                    const int sw = bodyW * 3 / 4, sh = bh * 8 / 20, sx = b.left + (bw - sw) / 2;
-                    // closed: shackle sits on the body; open: swung up and to the side
-                    if (lk) sg.DrawArc(&shackle, sx, byy - sh, sw, sh * 2, 180, 180);
-                    else { sg.DrawArc(&shackle, sx + sw / 3, byy - sh - 1, sw, sh * 2, 180, 180); }
-                    sg.FillRectangle(&inkBrush, bx, byy, bodyW, bodyH);
+                    Pen shackle(ink, (std::max)(1.6f, sz * 0.11f));
+                    shackle.SetStartCap(LineCapRound);
+                    shackle.SetEndCap(LineCapRound);
+                    const float bodyW = sz * 0.58f, bodyH = sz * 0.40f;
+                    const float bodyTop = cy - sz * 0.02f, bodyL = cx - bodyW / 2;
+                    const float arcW = sz * 0.36f, arcH = sz * 0.40f;
+                    const float lift = lockOn ? 0.0f : sz * 0.13f;           // open: shackle raised
+                    const float arcTop = bodyTop - arcH * 0.5f - sz * 0.10f - lift;
+                    const float armL = cx - arcW / 2, armR = cx + arcW / 2, armY = arcTop + arcH * 0.5f;
+                    sg.DrawArc(&shackle, armL, arcTop, arcW, arcH, 180.0f, 180.0f);
+                    sg.DrawLine(&shackle, armL, armY, armL, bodyTop);
+                    if (lockOn) sg.DrawLine(&shackle, armR, armY, armR, bodyTop);
+                    else sg.DrawLine(&shackle, armR, armY, armR, armY + sz * 0.06f);
+                    sg.FillRectangle(&inkBrush, bodyL, bodyTop, bodyW, bodyH);
+                    SolidBrush hole(lockOn ? Color(255, 120, 72, 190) : Color(255, 55, 60, 68));
+                    const float hd = sz * 0.12f;
+                    sg.FillEllipse(&hole, cx - hd / 2, bodyTop + bodyH * 0.5f - hd / 2, hd, hd);
                 }
             }
         }
