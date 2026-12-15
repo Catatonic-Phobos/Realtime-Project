@@ -2,6 +2,8 @@
 
 Mixer / patchbay de áudio e roteador MIDI para Windows, com driver ASIO virtual. Áudio e MIDI numa só janela, em tempo real.
 
+![Patchb@y](images/patchbay.png)
+
 **[Baixar a versão mais recente](https://github.com/Catatonic-Phobos/Realtime-Project/releases/latest)**
 
 Requer Windows 10 ou 11, 64 bits. Baixe o `Patchbay-Setup-X.Y.Z.exe` e execute. O instalador cuida do Visual C++ Runtime e oferece o VB-Cable e o loopMIDI (precisam de internet). Depois de instalado, o Patchb@y fica na bandeja do Windows, inicia com o sistema e avisa quando há versão nova.
