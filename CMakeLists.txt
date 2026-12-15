@@ -179,5 +179,9 @@ target_link_libraries(pin_test PRIVATE ole32 uuid avrt mmdevapi user32 winmm she
 add_executable(gate_test EXCLUDE_FROM_ALL tests/gate_test.cpp)
 target_include_directories(gate_test PRIVATE src)
 
+# Capture clock follower (build on demand: --target clock_test)
+add_executable(clock_test EXCLUDE_FROM_ALL tests/clock_test.cpp)
+target_include_directories(clock_test PRIVATE src)
+
 # WAV level reader for the dump recorder (build on demand: --target wav_level)
 add_executable(wav_level EXCLUDE_FROM_ALL tests/wav_level.cpp)

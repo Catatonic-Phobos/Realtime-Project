@@ -1,5 +1,6 @@
 #define NOMINMAX
 #include "wasapi_engine.h"
+#include "capture_ring.h"
 #include "exclusive_stream.h"
 #include <mmdeviceapi.h>
 #include <audioclient.h>
@@ -589,77 +590,6 @@ void WasapiEngine::BuildBridgeNames(wchar_t inNames[][kBridgeNameChars], int max
         }
     }
 }
-
-// Simple stereo float32 ring buffer with independent read cursors per output
-struct StereoRingBuffer {
-    std::vector<float> data;
-    size_t capacityFrames = 0;
-    size_t writePos = 0;
-    size_t readPos[WasapiEngine::MAX_OUTPUTS] = {0};
-    size_t countFrames[WasapiEngine::MAX_OUTPUTS] = {0};
-    bool primed[WasapiEngine::MAX_OUTPUTS] = {};
-    size_t underruns = 0;
-
-    void Init(size_t frames) {
-        capacityFrames = frames;
-        data.assign(frames * 2, 0.0f);
-        writePos = 0;
-        for (int o = 0; o < WasapiEngine::MAX_OUTPUTS; ++o) {
-            readPos[o] = 0;
-            countFrames[o] = 0;
-            primed[o] = false;
-        }
-        underruns = 0;
-    }
-
-    void Push(const float* src, size_t frames) {
-        for (size_t i = 0; i < frames; ++i) {
-            for (int o = 0; o < WasapiEngine::MAX_OUTPUTS; ++o) {
-                if (countFrames[o] == capacityFrames) {
-                    readPos[o] = (readPos[o] + 1) % capacityFrames;
-                    --countFrames[o];
-                }
-                ++countFrames[o];
-            }
-            data[writePos * 2] = src[i * 2];
-            data[writePos * 2 + 1] = src[i * 2 + 1];
-            writePos = (writePos + 1) % capacityFrames;
-        }
-    }
-
-    // prime > 0: jitter buffer for outputs that pull tiny blocks (WASAPI
-    // Exclusive). Reading starts once `prime` frames are queued and, if the
-    // queue runs dry, waits to refill instead of mixing in scattered gaps.
-    void ReadForOutput(int outIdx, float* dst, size_t frames, size_t prime = 0) {
-        if (prime) {
-            bool silent = false;
-            if (!primed[outIdx]) {
-                if (countFrames[outIdx] >= prime) primed[outIdx] = true; else silent = true;
-            } else if (countFrames[outIdx] < frames) {
-                primed[outIdx] = false;
-                ++underruns;
-                silent = true;
-            }
-            if (silent) { std::fill_n(dst, frames * 2, 0.0f); return; }
-            if (countFrames[outIdx] > prime * 4) {   // drifted: bound the latency
-                const size_t drop = countFrames[outIdx] - prime * 2;
-                readPos[outIdx] = (readPos[outIdx] + drop) % capacityFrames;
-                countFrames[outIdx] -= drop;
-            }
-        }
-        size_t avail = std::min(frames, countFrames[outIdx]);
-        for (size_t i = 0; i < avail; ++i) {
-            dst[i * 2] = data[readPos[outIdx] * 2];
-            dst[i * 2 + 1] = data[readPos[outIdx] * 2 + 1];
-            readPos[outIdx] = (readPos[outIdx] + 1) % capacityFrames;
-        }
-        countFrames[outIdx] -= avail;
-        for (size_t i = avail; i < frames; ++i) {
-            dst[i * 2] = 0.0f;
-            dst[i * 2 + 1] = 0.0f;
-        }
-    }
-};
 
 struct ActiveCapture {
     IAudioClient* client = nullptr;
