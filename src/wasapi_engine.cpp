@@ -311,7 +311,18 @@ void WasapiEngine::RefreshDevices() {
         m_inputDevices = std::move(inputs);
         m_outputDevices = std::move(outputs);
     }
-    EnforceVbStrips();
+    {
+        std::lock_guard<std::mutex> lk(m_devicesMutex);
+        auto mask = [](const std::vector<AudioDeviceInfo>& list) {
+            unsigned long long bits = 0;
+            for (size_t i = 0; i < list.size() && i < 64; ++i)
+                if (list[i].name.find(L"VB-Audio") != std::wstring::npos) bits |= 1ull << i;
+            return bits;
+        };
+        m_virtIn.store(mask(m_inputDevices));
+        m_virtOut.store(mask(m_outputDevices));
+    }
+    DropVirtualStrips();
     // Prune strips whose endpoint no longer exists (descending: removal shifts indices)
     for (int i = (int)deadIn.size() - 1; i >= 0; --i) {
         dbglog::Writef("auto: IN strip %d removed (endpoint vanished)", deadIn[i]);
@@ -323,19 +334,17 @@ void WasapiEngine::RefreshDevices() {
     }
 }
 
-void WasapiEngine::EnforceVbStrips() {
-    int vi = -1, vo = -1;
-    {
-        std::lock_guard<std::mutex> lk(m_devicesMutex);
-        for (size_t i = 0; i < m_inputDevices.size() && vi < 0; ++i)
-            if (m_inputDevices[i].name.find(L"VB-Audio Virtual Cable") != std::wstring::npos) vi = (int)i;
-        for (size_t o = 0; o < m_outputDevices.size() && vo < 0; ++o)
-            if (m_outputDevices[o].name.find(L"VB-Audio Virtual Cable") != std::wstring::npos) vo = (int)o;
-    }
-    m_vbIn.store(vi);
-    m_vbOut.store(vo);
-    if (vi >= 0 && m_numInputs.load() >= 2) { m_inputs[0].inputDeviceIndex = vi; m_inputs[0].channelOffset = 0; }
-    if (vo >= 0 && m_numOutputs.load() >= 1) { m_outputs[0].outputDeviceIndex = vo; m_outputs[0].channelOffset = 0; }
+void WasapiEngine::DropVirtualStrips() {
+    const int nIn = m_numInputs.load(std::memory_order_relaxed);
+    for (int i = 0; i < nIn - 1; ++i)   // the last IN strip is the Return
+        if (IsVirtualDevice(false, m_inputs[i].inputDeviceIndex)) {
+            m_inputs[i].inputDeviceIndex = -1; m_inputs[i].channelOffset = 0;
+        }
+    const int nOut = m_numOutputs.load(std::memory_order_relaxed);
+    for (int o = 0; o < nOut; ++o)
+        if (IsVirtualDevice(true, m_outputs[o].outputDeviceIndex)) {
+            m_outputs[o].outputDeviceIndex = -1; m_outputs[o].channelOffset = 0;
+        }
 }
 
 std::vector<AudioDeviceInfo> WasapiEngine::GetInputDevices() const {
@@ -425,6 +434,7 @@ int WasapiEngine::AddFreePairsForDevices(bool isInput) {
     for (size_t d = 0; d < devs.size(); ++d) {
         const int pairs = std::max(1, devs[d].channels / 2);
         for (int p = 0; p < pairs; ++p) {
+            if (IsVirtualDevice(!isInput, (int)d)) continue;
             if (PairCovered(isInput, (int)d, p)) continue;
             const int idx = isInput ? AddInputStrip() : AddOutputStrip();
             if (idx < 0) return added;   // strip cap reached
@@ -762,16 +772,7 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
             if (!pEnum) return;
             const int numIn = m_numInputs.load(std::memory_order_relaxed);
             const int numOut = m_numOutputs.load(std::memory_order_relaxed);
-            // IN 1 / OUT 1 stay on the VB-Cable (a loaded patch or the GUI can not move them)
-            {
-                const int vbIn = m_vbIn.load(std::memory_order_relaxed), vbOut = m_vbOut.load(std::memory_order_relaxed);
-                if (vbIn >= 0 && numIn >= 2 && (m_inputs[0].inputDeviceIndex != vbIn || m_inputs[0].channelOffset != 0)) {
-                    m_inputs[0].inputDeviceIndex = vbIn; m_inputs[0].channelOffset = 0;
-                }
-                if (vbOut >= 0 && numOut >= 1 && (m_outputs[0].outputDeviceIndex != vbOut || m_outputs[0].channelOffset != 0)) {
-                    m_outputs[0].outputDeviceIndex = vbOut; m_outputs[0].channelOffset = 0;
-                }
-            }
+            DropVirtualStrips();   // a loaded patch can still name a cable
             // Release captures/renders beyond the active strip count
             // (strips were removed while the engine was running)
             for (int i = numIn; i < MAX_INPUTS; ++i) {

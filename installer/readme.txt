@@ -1,4 +1,4 @@
-Patchb@y (Realtime Project) 1.6.2
+Patchb@y (Realtime Project) 1.6.3
 =================================
 
 REALTIMEProject: AUDIO and MIDI in one window
@@ -29,9 +29,7 @@ REALTIMEProject: AUDIO and MIDI in one window
   Old/IS/KOOl (Vintage Studio) -60 dB, H1-SocietY (Hi-Tech Studio) -38 dB. It is
   a smooth downward expander on the monitoring path and the strip meter; the
   signal sent to the DAW stays clean. Saved in the .patchbay file.
-- IN 1 and OUT 1 are fixed to the VB-Audio Virtual Cable endpoints when the
-  VB-Cable is installed (found by the adapter name, so renamed endpoints still
-  match). Other strips are free.
+- VB-Audio virtual cables are offered only on the RETURN strip.
 - The level meters of the strips are in dB, on the same scale printed on them.
 - Replaces the standalone MIDIb@y.
 

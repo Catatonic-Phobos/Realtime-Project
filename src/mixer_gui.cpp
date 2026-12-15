@@ -807,7 +807,12 @@ static void ShowDeviceMenu(HWND hwnd, bool isInput, int channelIdx, POINT screen
     // Endpoints with more than one stereo pair show their channel count.
     g_menuItems.clear();
     g_menuItems.push_back({ TR(T_None) });
-    for (size_t i = 0; i < devices.size(); ++i) {
+    // Virtual cables are only offered on the Return strip
+    const bool isReturnStrip = isInput && channelIdx == RETURN_STRIP();
+    std::vector<int> shown;
+    for (size_t i = 0; i < devices.size(); ++i)
+        if (isReturnStrip || !g_engine->IsVirtualDevice(menuShowsOutputs, (int)i)) shown.push_back((int)i);
+    for (int i : shown) {
         std::wstring label = devices[i].name;
         int pairs = std::max(1, devices[i].channels / 2);
         if (pairs > 1) label += L"  [" + std::to_wstring(pairs) + L" ch]";
@@ -816,12 +821,14 @@ static void ShowDeviceMenu(HWND hwnd, bool isInput, int channelIdx, POINT screen
 
     int curDev = isInput ? g_engine->GetInputChannel(channelIdx).inputDeviceIndex
                          : g_engine->GetOutputChannel(channelIdx).outputDeviceIndex;
-    int curItem = (curDev >= 0 && curDev < (int)devices.size()) ? curDev + 1 : 0;
+    int curItem = 0;
+    for (size_t k = 0; k < shown.size(); ++k)
+        if (shown[k] == curDev) curItem = (int)k + 1;
     if (curItem >= 0 && curItem < (int)g_menuItems.size()) g_menuItems[curItem].checked = true;
 
     AppendMenuW(hMenu, MF_OWNERDRAW, 1, (LPCWSTR)(intptr_t)0);
-    for (size_t i = 0; i < devices.size(); ++i) {
-        AppendMenuW(hMenu, MF_OWNERDRAW, 100 + (int)i, (LPCWSTR)(intptr_t)(i + 1));
+    for (size_t k = 0; k < shown.size(); ++k) {
+        AppendMenuW(hMenu, MF_OWNERDRAW, 100 + shown[k], (LPCWSTR)(intptr_t)(k + 1));
     }
 
     int cmd = TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN,
@@ -868,6 +875,7 @@ static bool FindFreeEndpointPair(bool isInput, int* outDevIdx, int* outOffset) {
     if (!g_engine) return false;
     const auto& devs = isInput ? g_engine->GetInputDevices() : g_engine->GetOutputDevices();
     for (size_t d = 0; d < devs.size(); ++d) {
+        if (g_engine->IsVirtualDevice(!isInput, (int)d)) continue;
         int pairs = std::max(1, devs[d].channels / 2);
         for (int p = 0; p < pairs; ++p) {
             bool used = false;
@@ -1732,14 +1740,14 @@ static LRESULT CALLBACK MixerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                 const StripLayout& s = strips[i];
                 if (i != MASTER_STRIP() && PtInRect(&s.panel, pt)) DisplaySelectAudio(isInput, idx);
 
-                if (PtInRect(&s.deviceBtn, pt) && i != MASTER_STRIP() && !(g_engine && g_engine->StripPinned(isInput, idx))) {
+                if (PtInRect(&s.deviceBtn, pt) && i != MASTER_STRIP()) {
                     POINT screenPt = { s.deviceBtn.left, s.deviceBtn.bottom };
                     ClientToScreen(hwnd, &screenPt);
                     ShowDeviceMenu(hwnd, isInput, idx, screenPt);
                     return 0;
                 }
                 // Channel-pair cycle (endpoints with more than one stereo pair)
-                if (PtInRect(&s.pairBtn, pt) && i != MASTER_STRIP() && g_engine && !g_engine->StripPinned(isInput, idx) && !(wParam & (MK_SHIFT | MK_CONTROL))) {
+                if (PtInRect(&s.pairBtn, pt) && i != MASTER_STRIP() && g_engine && !(wParam & (MK_SHIFT | MK_CONTROL))) {
                     if (isInput) {
                         auto& ch = g_engine->GetInputChannel(idx);
                         int devIdx = ch.inputDeviceIndex;

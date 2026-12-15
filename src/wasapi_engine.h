@@ -133,11 +133,13 @@ public:
     ~WasapiEngine();
 
     void RefreshDevices();
-    // IN 1 and OUT 1 are fixed to the VB-Audio Virtual Cable endpoints when they exist
-    // (found by the adapter name in parentheses, so renamed endpoints still match).
-    void EnforceVbStrips();
-    bool StripPinned(bool isInput, int idx) const {
-        return idx == 0 && (isInput ? m_vbIn : m_vbOut).load(std::memory_order_relaxed) >= 0;
+    // VB-Audio virtual cables are only selectable on the Return strip: this drops
+    // them from every other strip (patch files may still name them).
+    void DropVirtualStrips();
+    // devIdx is an index into the input list (outputList = false) or output list
+    bool IsVirtualDevice(bool outputList, int devIdx) const {
+        if (devIdx < 0 || devIdx >= 64) return false;
+        return (((outputList ? m_virtOut : m_virtIn).load(std::memory_order_relaxed) >> devIdx) & 1) != 0;
     }
 
     // Snapshot copies (thread-safe against RefreshDevices from other driver instances)
@@ -251,7 +253,7 @@ private:
     std::atomic<int> m_openStreams{0};
     // Health counters the audio thread bumps (no I/O there); the watcher thread
     // reports them, and turns the dump flag file into a request.
-    std::atomic<int> m_vbIn{-1}, m_vbOut{-1};   // device-list index of the VB-Cable endpoints (-1 = not installed)
+    std::atomic<unsigned long long> m_virtIn{0}, m_virtOut{0};   // device-list bits of the virtual cables
     std::atomic<unsigned long long> m_statStarved{0}, m_statGlitch{0};
     std::atomic<unsigned long long> m_statGlitchIn[MAX_INPUTS] = {};   // per input
     std::atomic<unsigned> m_statGapUs{0};     // longest pause between engine loop turns (last window)
