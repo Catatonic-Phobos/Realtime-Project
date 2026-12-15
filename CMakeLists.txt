@@ -185,3 +185,7 @@ target_include_directories(clock_test PRIVATE src)
 
 # WAV level reader for the dump recorder (build on demand: --target wav_level)
 add_executable(wav_level EXCLUDE_FROM_ALL tests/wav_level.cpp)
+
+# Output compressor/limiter self-test (build on demand: --target dyn_test)
+add_executable(dyn_test EXCLUDE_FROM_ALL tests/dyn_test.cpp)
+target_include_directories(dyn_test PRIVATE src)

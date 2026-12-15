@@ -111,7 +111,8 @@ Selection g_nameFor;
 ULONGLONG g_nameAt = 0;
 
 // layout hit boxes (LCD coordinates)
-Btn kSoft[4], kTunerBtn[2], kEqBtn, kEqOn, kEqFlat, kVibe[2];
+Btn kSoft[4], kTunerBtn[2], kEqBtn, kEqOn, kEqFlat, kVibe[2], kKnob[3];
+int g_knob = -1, g_knobStep0 = 0, g_knobY0 = 0;   // OUT VIBE knob being dragged
 int g_cx0 = 22, g_cx1 = 156, g_cy0 = 12, g_cy1 = 40;   // EQ curve area (exclusive end)
 int g_eqBand = 0;                                       // selected band
 int g_eqDrag = -1;                                      // band being dragged
@@ -232,6 +233,7 @@ void Layout() {
     for (int k = 0; k < 4; ++k) kSoft[k] = { k * W / 4, H - 9, (k + 1) * W / 4 - k * W / 4, 9 };   // full width
     kVibe[0] = { 6, 11 + g_ex / 4, W - 12, 18 };
     kVibe[1] = { 6, 31 + g_ex * 3 / 4, W - 12, 18 };
+    for (int k = 0; k < 3; ++k) kKnob[k] = { k * W / 3, 9, (k + 1) * W / 3 - k * W / 3, 36 + g_ex / 2 };
     kEqOn = { W - 34, 0, 32, 9 };
     kEqFlat = { W - 72, 0, 36, 9 };
     g_cx0 = 22; g_cx1 = W - 4; g_cy0 = 12; g_cy1 = H - 24;
@@ -443,10 +445,68 @@ void DrawVibeBlock(const Btn& b, const wchar_t* name, const wchar_t* sub, bool a
     }
 }
 
+DynParams* CurDyn() {
+    if (!g_audio || g_sel.kind != 1) return nullptr;
+    return &g_audio->GetOutputChannel(g_sel.idx).dyn;
+}
+
+// Knob positions are whole steps: RATIO 0..7, THRESHOLD 0..60 (0 = OFF, 0.5 dB each),
+// MAKEUP 0..48 (0 = AUTO, then -12..+12 dB in 0.5 dB steps)
+int KnobMax(int k) { return k == 0 ? kDynRatioCount - 1 : k == 1 ? 60 : 49; }
+int KnobGet(int k, const DynParams& p) {
+    if (k == 0) return p.ratioIdx;
+    if (k == 1) return (int)std::lround(-p.threshDb * 2.0f);
+    return p.autoMakeup ? 0 : 1 + (int)std::lround((p.makeupDb + 12.0f) * 2.0f);
+}
+void KnobSet(int k, DynParams& p, int s) {
+    s = std::clamp(s, 0, KnobMax(k));
+    if (k == 0) p.ratioIdx = s;
+    else if (k == 1) p.threshDb = -0.5f * (float)s;
+    else { p.autoMakeup = (s == 0); if (s > 0) p.makeupDb = -12.0f + 0.5f * (float)(s - 1); }
+}
+
+void DrawKnob(int cx, int cy, int r, float n) {
+    for (int a = 0; a < 360; a += 6) {
+        const float t = a * 3.14159265f / 180.0f;
+        Px(cx + (int)std::lround(r * std::cos(t)), cy + (int)std::lround(r * std::sin(t)), DIM);
+    }
+    const float ang = (-225.0f + 270.0f * n) * 3.14159265f / 180.0f;   // from lower left, clockwise
+    for (int i = 0; i <= r - 1; ++i)
+        Px(cx + (int)std::lround(i * std::cos(ang)), cy + (int)std::lround(i * std::sin(ang)), ON);
+    Px(cx, cy, ON);
+}
+
+void PageDyn(DynParams& dp) {
+    Text(2, 1, StripTitle() + L" VIBE", ON);
+    const wchar_t* names[3] = { L"RATIO", L"THRESH", L"MAKEUP" };
+    const int cy = 20 + g_ex / 4 + 8;
+    for (int k = 0; k < 3; ++k) {
+        const Btn& b = kKnob[k];
+        const int cx = b.x + b.w / 2, s = KnobGet(k, dp);
+        TextC(cx, 10, names[k], (k == g_knob) ? ON : DIM);
+        DrawKnob(cx, cy, 8, (float)s / (float)KnobMax(k));
+        wchar_t v[24];
+        if (k == 0) { if (DynIsLimiter(dp)) wcscpy_s(v, L"AUTO"); else swprintf(v, 24, L"%g:1", DynRatio(dp.ratioIdx)); }
+        else if (k == 1) { if (!DynActive(dp)) wcscpy_s(v, L"OFF"); else swprintf(v, 24, L"%.1fDB", dp.threshDb); }
+        else { if (dp.autoMakeup) wcscpy_s(v, L"AUTO"); else swprintf(v, 24, L"%+.1fDB", dp.makeupDb); }
+        TextC(cx, cy + 11, v, ON);
+    }
+    // gain reduction meter and the make-up in force
+    const float gr = g_audio ? -g_audio->GetOutputChannel(g_sel.idx).grDb : 0.0f;
+    const int by = H - 18, bw = W - 12;
+    FrameR(6, by, bw, 6, DIM);
+    const int fill = (int)std::lround(std::clamp(gr / 24.0f, 0.0f, 1.0f) * (bw - 2));
+    FillR(7, by + 1, fill, 4, ON);
+    wchar_t m[40];
+    swprintf(m, 40, L"GR -%.1f  MK %+.1fDB", gr, DynActive(dp) ? DynMakeupDb(dp) : 0.0f);
+    TextC(W / 2, by - 8, m, DIM);
+}
+
 void PageVibe() {
+    if (DynParams* dp = CurDyn()) { PageDyn(*dp); return; }
     Text(2, 1, StripTitle() + L" VIBE", ON);
     GateParams* gp = CurGate();
-    if (!gp) { TextC(W / 2, H / 2 - 5, L"VIBE: IN STRIPS ONLY", DIM); return; }
+    if (!gp) { TextC(W / 2, H / 2 - 5, L"VIBE: IN/OUT STRIPS ONLY", DIM); return; }
     DrawVibeBlock(kVibe[0], L"Old/IS/KOOl", L"VINTAGE STUDIO -60DB", gp->preset == (int)Vibe::Vintage);
     DrawVibeBlock(kVibe[1], L"H1-SocietY", L"HI-TECH STUDIO -38DB", gp->preset == (int)Vibe::HiTech);
 }
@@ -547,6 +607,10 @@ bool DisplayClick(POINT pt, const RECT& area) {
     if (In(kSoft[2], x, y)) { if (CurEq()) g_page = PAGE_EQ; return true; }
     if (In(kSoft[3], x, y)) { g_page = PAGE_VIBE; return true; }
     if (g_page == PAGE_VIBE) {
+        if (DynParams* dp = CurDyn()) {
+            for (int k = 0; k < 3; ++k)
+                if (In(kKnob[k], x, y)) { g_knob = k; g_knobStep0 = KnobGet(k, *dp); g_knobY0 = y; }
+        }
         if (GateParams* gp = CurGate()) {
             if (In(kVibe[0], x, y)) gp->preset = (int)Vibe::Vintage;
             else if (In(kVibe[1], x, y)) gp->preset = (int)Vibe::HiTech;
@@ -580,19 +644,41 @@ bool DisplayClick(POINT pt, const RECT& area) {
     return true;
 }
 
-bool DisplayDragging() { return g_eqDrag >= 0; }
+bool DisplayDragging() { return g_eqDrag >= 0 || g_knob >= 0; }
 
 void DisplayDrag(POINT pt, const RECT& area) {
-    if (g_eqDrag < 0) return;
     View v{};
+    if (g_knob >= 0) {
+        DynParams* dp = CurDyn();
+        if (!dp || !ViewFor(area, v)) return;
+        const int y = (pt.y - v.oy) / v.f;
+        // whole LCD height covers the range of the knob: 1 pixel = 1 step (RATIO 4 px)
+        KnobSet(g_knob, *dp, g_knobStep0 + (g_knobY0 - y) / (g_knob == 0 ? 4 : 1));
+        return;
+    }
+    if (g_eqDrag < 0) return;
     if (!ViewFor(area, v)) return;
     Layout();
     EqDragTo((pt.x - v.ox) / v.f, (pt.y - v.oy) / v.f);
 }
 
-void DisplayEndDrag() { g_eqDrag = -1; }
+void DisplayEndDrag() { g_eqDrag = -1; g_knob = -1; }
 
 bool DisplayWheel(POINT pt, const RECT& area, int wheelDelta) {
+    if (g_page == PAGE_VIBE && PtInRect(&area, pt)) {
+        DynParams* dp = CurDyn();
+        View v{};
+        if (!dp || !ViewFor(area, v)) return false;
+        Layout();
+        const int x = (pt.x - v.ox) / v.f, y = (pt.y - v.oy) / v.f;
+        for (int k = 0; k < 3; ++k)
+            if (In(kKnob[k], x, y)) {
+                const int steps = wheelDelta / WHEEL_DELTA;
+                KnobSet(k, *dp, KnobGet(k, *dp) + steps * (k == 1 ? 2 : 1));
+                return true;
+            }
+        return true;
+    }
     if (g_page != PAGE_EQ || !PtInRect(&area, pt)) return false;
     EqParams* e = CurEq();
     if (!e) return false;

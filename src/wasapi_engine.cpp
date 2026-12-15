@@ -988,6 +988,7 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
         std::vector<float> dumpRet, dumpOut;
         const std::wstring dumpDir = dbglog::TempPath(L"");
         EqState eqIn[MAX_INPUTS], eqOut[MAX_OUTPUTS];
+        DynState dynOut[MAX_OUTPUTS];
         GateState gateIn[MAX_INPUTS];
         std::vector<float> gateG;
         auto lastBeat = std::chrono::steady_clock::now();
@@ -1358,7 +1359,9 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                                     tempOut[f] += tempAsio[f];
                                 }
                             }
-                            // Strip EQ: the mix of this OUT, before its fader and the Master
+                            // Compressor / limiter first, then the strip EQ (so boosts are not squashed), before the fader and the Master
+                            dynOut[o].Process(tempOut.data(), (int)toWrite, m_outputs[o].dyn, (float)masterRate);
+                            m_outputs[o].grDb = dynOut[o].grDb;
                             eqOut[o].Update(m_outputs[o].eq, (double)masterRate);
                             if (eqOut[o].Active()) eqOut[o].Process(tempOut.data(), toWrite);
                             float master = m_masterMuted.load() ? 0.0f : m_masterGain.load();

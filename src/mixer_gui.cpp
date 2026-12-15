@@ -99,6 +99,7 @@ struct StripLayout {
     RECT faderTrackR;
     RECT muteBtnL;
     RECT muteBtnR;
+    RECT lockBtn;    // padlock between M-L and M-R (OUT strips): links the two faders
     RECT monitorBtn; // tri-state monitor button (input strips only)
     RECT monoToggle; // static MONO/STEREO channel fold (input strips only)
 };
@@ -181,6 +182,15 @@ static void ComputeLayout(const RECT& rc, const HeaderMetrics& hm, StripLayout o
         st.faderTrackR = { rightX - (int)(4 * s), faderTop, rightX + (int)(4 * s), faderBottom };
         st.muteBtnL = { leftX - btnW, st.monitorBtn.top, leftX + btnW, st.monitorBtn.bottom };
         st.muteBtnR = { rightX - btnW, st.monitorBtn.top, rightX + btnW, st.monitorBtn.bottom };
+        {   // small padlock centred between M-L and M-R; above them when the strip is too narrow
+            const int gap = st.muteBtnR.left - st.muteBtnL.right;
+            const bool between = gap >= (int)(12 * s);
+            const int sz = between ? (std::min)((int)(18 * s), gap - 4) : (int)(18 * s);
+            const int cxm = (st.muteBtnL.right + st.muteBtnR.left) / 2;
+            const int cym = (st.monitorBtn.top + st.monitorBtn.bottom) / 2;
+            if (between) st.lockBtn = { cxm - sz / 2, cym - sz / 2, cxm + sz / 2, cym + sz / 2 };
+            else st.lockBtn = { cxm - sz / 2, st.monitorBtn.top - sz - (int)(4 * s), cxm + sz / 2, st.monitorBtn.top - (int)(4 * s) };
+        }
     }
 }
 
@@ -658,6 +668,23 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
                 DrawRoundRect(sg, st.muteBtnR, muteRad, &muteBrushR, nullptr);
                 DrawStringFit(sg, L"M-L", btnFont, st.muteBtnL, textWhite, (int)(3 * s));
                 DrawStringFit(sg, L"M-R", btnFont, st.muteBtnR, textWhite, (int)(3 * s));
+                if (!isInput) {   // padlock: closed and lit = faders linked
+                    const bool lk = g_engine && g_engine->GetOutputChannel(idx).faderLock;
+                    const RECT& b = st.lockBtn;
+                    const int bw = b.right - b.left, bh = b.bottom - b.top;
+                    SolidBrush plate(lk ? Color(255, 120, 72, 190) : Color(255, 55, 60, 68));
+                    DrawRoundRect(sg, b, std::max(2, (int)(3 * s)), &plate, nullptr);
+                    const Color ink = lk ? Color(255, 245, 240, 255) : Color(255, 170, 175, 185);
+                    SolidBrush inkBrush(ink);
+                    Pen shackle(ink, std::max(1.0f, 1.6f * s));
+                    const int bodyW = bw * 11 / 20, bodyH = bh * 7 / 20;
+                    const int bx = b.left + (bw - bodyW) / 2, byy = b.top + bh * 10 / 20;
+                    const int sw = bodyW * 3 / 4, sh = bh * 8 / 20, sx = b.left + (bw - sw) / 2;
+                    // closed: shackle sits on the body; open: swung up and to the side
+                    if (lk) sg.DrawArc(&shackle, sx, byy - sh, sw, sh * 2, 180, 180);
+                    else { sg.DrawArc(&shackle, sx + sw / 3, byy - sh - 1, sw, sh * 2, 180, 180); }
+                    sg.FillRectangle(&inkBrush, bx, byy, bodyW, bodyH);
+                }
             }
         }
         g.DrawImage(layer.bmp, st.panel.left, st.panel.top);
@@ -1197,6 +1224,7 @@ static bool LoadRoutesFromFile(WasapiEngine* engine, const wchar_t* filePath) {
         for (int i = 0; i < engine->NumInputs(); ++i) engine->GetInputChannel(i).eq = EqParams();
         for (int o = 0; o < nOut; ++o) engine->GetOutputChannel(o).eq = EqParams();
         for (int i = 0; i < engine->NumInputs(); ++i) engine->GetInputChannel(i).gate = GateParams();
+        for (int o = 0; o < nOut; ++o) { engine->GetOutputChannel(o).dyn = DynParams(); engine->GetOutputChannel(o).faderLock = false; }
         while (std::getline(in, line)) {
             std::wistringstream iss(line);
             std::wstring type;
@@ -1268,6 +1296,21 @@ static bool LoadRoutesFromFile(WasapiEngine* engine, const wchar_t* filePath) {
                     e.on = on != 0;
                     if (type == L"EQIN") engine->GetInputChannel(idx).eq = e;
                     else engine->GetOutputChannel(idx).eq = e;
+                }
+            } else if (type == L"LOCKOUT" && idx >= 0 && idx < engine->NumOutputs()) {
+                int on = 0;
+                iss >> on;
+                engine->GetOutputChannel(idx).faderLock = on != 0;
+            } else if (type == L"DYNOUT" && idx >= 0 && idx < engine->NumOutputs()) {
+                DynParams dp;
+                int ratio = dp.ratioIdx, autoMk = 1;
+                float thr = 0.0f, mk = 0.0f;
+                if (iss >> thr >> ratio >> autoMk >> mk) {
+                    dp.threshDb = std::clamp(thr, -30.0f, 0.0f);
+                    dp.ratioIdx = std::clamp(ratio, 0, kDynRatioCount - 1);
+                    dp.autoMakeup = autoMk != 0;
+                    dp.makeupDb = std::clamp(mk, -12.0f, 12.0f);
+                    engine->GetOutputChannel(idx).dyn = dp;
                 }
             } else if (type == L"GATEIN" && idx >= 0 && idx < engine->NumInputs()) {
                 int p = 0;
@@ -1437,6 +1480,12 @@ static void SaveRoutesDialog(HWND hwnd) {
     for (int i = 0; i < nIn; ++i) writeEq(L"EQIN", i, g_engine->GetInputChannel(i).eq);
     for (int i = 0; i < nIn; ++i) out << L"GATEIN " << i << L" " << g_engine->GetInputChannel(i).gate.preset << L"\n";
     for (int o = 0; o < nOut; ++o) writeEq(L"EQOUT", o, g_engine->GetOutputChannel(o).eq);
+    for (int o = 0; o < nOut; ++o)
+        if (g_engine->GetOutputChannel(o).faderLock) out << L"LOCKOUT " << o << L" 1\n";
+    for (int o = 0; o < nOut; ++o) {
+        const DynParams& dp = g_engine->GetOutputChannel(o).dyn;
+        out << L"DYNOUT " << o << L" " << dp.threshDb << L" " << dp.ratioIdx << L" " << (dp.autoMakeup ? 1 : 0) << L" " << dp.makeupDb << L"\n";
+    }
     out << L"MASTER 0 " << g_engine->GetMasterGain() << L" " << (g_engine->IsMasterMuted() ? 1 : 0) << L"\n";
     SaveLastPatchPath(filePath);
 }
@@ -1688,7 +1737,8 @@ static LRESULT CALLBACK MixerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                         if (isLeft) ch.gainL = 0.8f; else ch.gainR = 0.8f;
                     } else {
                         auto& ch = g_engine->GetOutputChannel(i - IN_COUNT());
-                        if (isLeft) ch.gainL = 0.8f; else ch.gainR = 0.8f;
+                        if (ch.faderLock) ch.gainL = ch.gainR = 0.8f;
+                        else if (isLeft) ch.gainL = 0.8f; else ch.gainR = 0.8f;
                     }
                     InvalidateRect(hwnd, nullptr, FALSE);
                     return 0;
@@ -1799,6 +1849,12 @@ static LRESULT CALLBACK MixerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     InvalidateRect(hwnd, nullptr, FALSE);
                     return 0;
                 }
+                if (!isInput && PtInRect(&s.lockBtn, pt) && g_engine) {
+                    auto& ch = g_engine->GetOutputChannel(idx);
+                    ch.faderLock = !ch.faderLock;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
                 if (PtInRect(&s.muteBtnL, pt) && g_engine) {
                     if (isInput) g_engine->GetInputChannel(idx).mutedL = !g_engine->GetInputChannel(idx).mutedL;
                     else g_engine->GetOutputChannel(idx).mutedL = !g_engine->GetOutputChannel(idx).mutedL;
@@ -1893,7 +1949,13 @@ static LRESULT CALLBACK MixerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     if (g_draggingFaderSide == 0) ch.gainL = norm; else ch.gainR = norm;
                 } else {
                     auto& ch = g_engine->GetOutputChannel(g_draggingFaderStrip - IN_COUNT());
-                    if (g_draggingFaderSide == 0) ch.gainL = norm; else ch.gainR = norm;
+                    if (ch.faderLock) {
+                        // linked: both move by the same amount, keeping their distance
+                        float& dragged = (g_draggingFaderSide == 0) ? ch.gainL : ch.gainR;
+                        const float lo = (std::min)(ch.gainL, ch.gainR), hi = (std::max)(ch.gainL, ch.gainR);
+                        const float d = std::clamp(norm - dragged, -lo, 1.0f - hi);
+                        ch.gainL += d; ch.gainR += d;
+                    } else if (g_draggingFaderSide == 0) ch.gainL = norm; else ch.gainR = norm;
                 }
                 InvalidateRect(hwnd, nullptr, FALSE);
             }

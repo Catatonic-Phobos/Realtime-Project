@@ -1,4 +1,4 @@
-Patchb@y (Realtime Project) 1.6.4
+Patchb@y (Realtime Project) 1.7.0
 =================================
 
 REALTIMEProject: AUDIO and MIDI in one window
@@ -25,10 +25,19 @@ REALTIMEProject: AUDIO and MIDI in one window
 - EQ: 8 fixed bands (33, 66, 333, 666, 1111, 3333, 6666, 11111 Hz) per strip,
   on the monitoring path only (IN to its OUTs, OUT before its fader and the
   Master); the signal sent to the DAW stays clean. Saved in the .patchbay file.
-- VIBE (display page, IN strips only): noise gate per input, no added latency.
+- VIBE (display page): on an IN strip, a noise gate with no added latency.
   Old/IS/KOOl (Vintage Studio) -60 dB, H1-SocietY (Hi-Tech Studio) -38 dB. It is
   a smooth downward expander on the monitoring path and the strip meter; the
   signal sent to the DAW stays clean. Saved in the .patchbay file.
+  On an OUT strip it is a compressor / limiter with three knobs (drag or use the
+  wheel): RATIO 1.5:1 to 20:1 and AUTO (limiter), THRESH 0 dB (off) to -30 dB,
+  MAKEUP AUTO or -12 to +12 dB. AUTO is "constant gain" as in ReaLimit: the
+  make-up follows the threshold, so a full-scale input leaves at full scale and
+  the maximum volume does not change. It runs before the strip EQ and the fader,
+  with no look-ahead (no latency), so a very fast peak can pass the ceiling for
+  a fraction of a millisecond; the output stage clamps at full scale.
+- OUT strips have a padlock between M-L and M-R: locked, the two faders move
+  together and keep their distance.
 - VB-Audio virtual cables are offered only on the RETURN strip.
 - The level meters of the strips are in dB, on the same scale printed on them.
 - Replaces the standalone MIDIb@y.

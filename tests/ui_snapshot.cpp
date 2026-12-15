@@ -138,6 +138,23 @@ int wmain(int argc, wchar_t** argv) {
             Render(e, 1920, 1010, p1);
             e.GetInputChannel(1).gate = GateParams();
         }
+        {   // VIBE page of an OUT strip: compressor / limiter
+            DynParams& dp = e.GetOutputChannel(1).dyn;
+            dp.threshDb = -12.0f; dp.ratioIdx = 7; dp.autoMakeup = true;
+            e.GetOutputChannel(1).grDb = -7.5f;
+            DisplaySelectAudio(false, 1);
+            DisplaySetPageForTest(3);
+            swprintf_s(p1, L"%s\\view_display_vibe_out.bmp", argv[1]);
+            Render(e, 1920, 1010, p1);
+            dp = DynParams();
+        }
+        {   // padlock on OUT 2 locked, OUT 1 open
+            DisplaySetPageForTest(0);
+            e.GetOutputChannel(1).faderLock = true;
+            swprintf_s(p1, L"%s\\view_lock.bmp", argv[1]);
+            Render(e, 1920, 1010, p1);
+            e.GetOutputChannel(1).faderLock = false;
+        }
         DisplaySetPageForTest(0);
     }
     MidiPanelSetViewForTest(8, 5, 5, 2);   // scrolled to the end of both groups

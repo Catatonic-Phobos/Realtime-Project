@@ -10,6 +10,7 @@
 #include "bridge_ipc.h"
 #include "eq.h"
 #include "gate.h"
+#include "dynamics.h"
 
 // ASIO channel layout exposed to the host (Reaper):
 //   Inputs : N IN strips (incl. Return), each L/R  -> 2N mono input channels
@@ -68,10 +69,13 @@ struct OutputChannelConfig {
     float gainR = 0.8f;
     bool mutedL = false;
     bool mutedR = false;
+    bool faderLock = false;   // padlock under the faders: L and R move together
     float peakL = 0.0f;
     float peakR = 0.0f;
 
     EqParams eq;   // applied to the strip's mix before its fader and the Master
+    DynParams dyn; // compressor / limiter before the EQ and the fader (VIBE page)
+    float grDb = 0.0f;   // its gain reduction, for the display
 };
 
 // Lock-free SPSC ring of interleaved stereo frames (engine thread <-> ASIO driver thread)
