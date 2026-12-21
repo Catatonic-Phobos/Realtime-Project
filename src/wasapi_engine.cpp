@@ -659,17 +659,25 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
         dbglog::Writef("engine Start: already running");
         return true;
     }
-    dbglog::Writef("engine Start: launching audio thread (sr=%u buf=%u)", sampleRate, bufferFrames);
 
-    // Always prefer 48000 Hz as master clock
-    const uint32_t masterRate = 48000;
+    // Use configured master sample rate (defaults to 48000)
+    const uint32_t masterRate = MasterSampleRate();
+    // Buffer frames: AUTO (1 ms IN / 10 ms OUT derived from the sample rate)
+    // unless the user chose an explicit value in Advanced Control.
+    const int inFrames = ResolvedInFrames();
+    const int outFrames = ResolvedOutFrames();
+    // Convert frame counts to 100ns units for WASAPI
+    const REFERENCE_TIME hnsInputDuration = (REFERENCE_TIME)(10000000.0 * inFrames / masterRate);
+    const REFERENCE_TIME hnsOutputDuration = (REFERENCE_TIME)(10000000.0 * outFrames / masterRate);
+
+    dbglog::Writef("engine Start: launching audio thread (sr=%u inFrames=%d outFrames=%d)", masterRate, inFrames, outFrames);
 
     if (m_autoStrips.load(std::memory_order_relaxed) && !m_watcherThread.joinable()) {
         m_watcherRun.store(true);
         m_watcherThread = std::thread([this]() { DeviceWatcherLoop(); });
     }
 
-    m_audioThread = std::thread([this, masterRate]() {
+    m_audioThread = std::thread([this, masterRate, inFrames, hnsInputDuration, hnsOutputDuration]() {
         timeBeginPeriod(1);
         HRESULT cohr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         dbglog::Writef("engine thread: CoInitializeEx hr=0x%08lX", cohr);
@@ -689,8 +697,6 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
         bool lastPushedMute = m_masterMuted.load();
 
         WAVEFORMATEX wfx = MakeFloatStereoFormat(masterRate);
-        REFERENCE_TIME hnsInputDuration = 0;        // Let WASAPI use device's native minimum period (prevents Initialize failure)
-        REFERENCE_TIME hnsOutputDuration = 100000; // 480 frames @ 48000 Hz (10ms)
 
         ActiveCapture captures[MAX_INPUTS];
         ActiveRender renders[MAX_OUTPUTS];
@@ -799,7 +805,7 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                                             if (mix->nSamplesPerSec == (DWORD)masterRate) {
                                                 UINT32 defP = 0, fundP = 0, minP = 0, maxP = 0;
                                                 if (SUCCEEDED(c3->GetSharedModeEnginePeriod(mix, &defP, &fundP, &minP, &maxP))) {
-                                                    UINT32 period = std::clamp<UINT32>(48, minP, maxP);
+                                                    UINT32 period = std::clamp<UINT32>((UINT32)std::max(1, inFrames), minP, maxP);
                                                     HRESULT hr3 = c3->InitializeSharedAudioStream(
                                                         AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
                                                         period, mix, nullptr);
@@ -1009,10 +1015,19 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
         unsigned long long capGlitchBeat[MAX_INPUTS] = {};   // capGlitch at the previous 2 s beat
         int capBadBeats[MAX_INPUTS] = {};                     // consecutive beats with a glitch on nearly every packet
         std::chrono::steady_clock::time_point capHealAt[MAX_INPUTS] = {};
+        std::chrono::steady_clock::time_point capStallAt[MAX_INPUTS] = {};   // last stall reopen (cooldown)
+        // Diagnostics only (no behaviour change): gaps between capture packets.
+        long long capLastQpc[MAX_INPUTS] = {};          // QPC of the last packet (or of reopen)
+        bool capLastSilent[MAX_INPUTS] = {};           // last packet carried AUDCLNT_BUFFERFLAGS_SILENT
+        bool capGapReported[MAX_INPUTS] = {};          // one log line per stall, re-armed by a packet
+        void* capTrackedPtr[MAX_INPUTS] = {};          // detects reopen to reset the gap timer
+        unsigned long long capPkts[MAX_INPUTS] = {};   // packets received (diagnostics heartbeat)
+        int diagBeats = 0;                             // 2 s beats since the last DIAG heartbeat
 
         LARGE_INTEGER qpcFreq, qpcPrev = {};
         QueryPerformanceFrequency(&qpcFreq);
         unsigned maxGapUs = 0;
+        unsigned curTurnGapUs = 0;   // time since the previous engine turn (us)
         unsigned long long lastFailMask = 0;   // strips whose device could not be opened (logged on change only)
         while (m_running.load()) {
             ++iterCount;
@@ -1021,6 +1036,7 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                 if (qpcPrev.QuadPart) {
                     const unsigned gap = (unsigned)((now.QuadPart - qpcPrev.QuadPart) * 1000000 / qpcFreq.QuadPart);
                     if (gap > maxGapUs) maxGapUs = gap;
+                    curTurnGapUs = gap;
                 }
                 qpcPrev = now;
             }
@@ -1114,6 +1130,27 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                     capGlitchBeat[i] = capGlitch[i];
                     capBadBeats[i] = (captures[i].capture && d >= 300) ? capBadBeats[i] + 1 : 0;
                     const auto nowT = std::chrono::steady_clock::now();
+                    // Diagnostics heartbeat every 10 s: proves the engine is alive even when a stream is quiet.
+                    if (i == 0 && ++diagBeats >= 5) {
+                        diagBeats = 0;
+                        for (int k = 0; k < numIn; ++k) {
+                            LARGE_INTEGER q; QueryPerformanceCounter(&q);
+                            const double ageMs = captures[k].capture && capLastQpc[k]
+                                ? (double)(q.QuadPart - capLastQpc[k]) * 1000.0 / (double)qpcFreq.QuadPart : -1.0;
+                            dbglog::Errorf("DIAG HB IN %d: open=%d pkts=%llu lastPacketAgeMs=%.0f discont=%llu",
+                                           k + 1, (int)(captures[k].capture != nullptr), capPkts[k], ageMs, capGlitch[k]);
+                        }
+                    }
+                    // Diagnostics: no packet for >1 s while the stream is open (log once per stall).
+                    if (captures[i].capture && capLastQpc[i] && !capGapReported[i]) {
+                        LARGE_INTEGER q; QueryPerformanceCounter(&q);
+                        const double gapMs = (double)(q.QuadPart - capLastQpc[i]) * 1000.0 / (double)qpcFreq.QuadPart;
+                        if (gapMs > 1000.0) {
+                            capGapReported[i] = true;
+                            dbglog::Errorf("DIAG IN %d: no capture packet for %.0f ms (lastWasSilent=%d, exclusive=%d)",
+                                           i + 1, gapMs, (int)capLastSilent[i], (int)captures[i].exclusive);
+                        }
+                    }
                     if (capBadBeats[i] >= 2 && nowT - capHealAt[i] > std::chrono::seconds(30)) {
                         capHealAt[i] = nowT;
                         capBadBeats[i] = 0;
@@ -1203,6 +1240,27 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                 }
             }
 
+            // Stall heal, every turn: shared-mode capture keeps delivering packets (SILENT
+            // during silence), so a non-loopback capture with no packet for 500 ms is stuck.
+            // Reopen it at once. Skipped when the engine itself was paused (not a device fault)
+            // and for the last strip, which is the Return loopback and may idle legitimately.
+            if (curTurnGapUs < 50000) {
+                for (int i = 0; i < numIn - 1; ++i) {
+                    if (!captures[i].capture || !capLastQpc[i] || capTrackedPtr[i] != (void*)captures[i].capture) continue;
+                    LARGE_INTEGER q; QueryPerformanceCounter(&q);
+                    const double gapMs = (double)(q.QuadPart - capLastQpc[i]) * 1000.0 / (double)qpcFreq.QuadPart;
+                    const auto nowT = std::chrono::steady_clock::now();
+                    if (gapMs > 500.0 && nowT - capStallAt[i] > std::chrono::milliseconds(500)) {
+                        capStallAt[i] = nowT;
+                        dbglog::Errorf("AUTOHEAL IN %d: no packet for %.0f ms, reopening stream", i + 1, gapMs);
+                        if (captures[i].client) captures[i].client->Stop();
+                        if (captures[i].capture) { captures[i].capture->Release(); captures[i].capture = nullptr; }
+                        if (captures[i].client) { captures[i].client->Release(); captures[i].client = nullptr; }
+                        captures[i].deviceIdx = -1;
+                    }
+                }
+            }
+
             // 1. Drain ALL available capture packets into each input's ring buffer
             const int tapKind = m_tapKind.load(std::memory_order_relaxed);
             const int tapIdx = m_tapIdx.load(std::memory_order_relaxed);
@@ -1216,12 +1274,30 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                 const bool feedOuts = (m_inputs[i].monitor == MonitorState::On);
 
                 if (captures[i].capture) {
+                    if (capTrackedPtr[i] != (void*)captures[i].capture) {   // new/reopened stream: restart gap timer
+                        capTrackedPtr[i] = (void*)captures[i].capture;
+                        LARGE_INTEGER q; QueryPerformanceCounter(&q);
+                        capLastQpc[i] = q.QuadPart;
+                        capGapReported[i] = false;
+                    }
                     UINT32 packetLength = 0;
                     while (SUCCEEDED(captures[i].capture->GetNextPacketSize(&packetLength)) && packetLength > 0) {
                         BYTE* pData = nullptr;
                         UINT32 numFrames = 0;
                         DWORD flags = 0;
                         if (SUCCEEDED(captures[i].capture->GetBuffer(&pData, &numFrames, &flags, nullptr, nullptr))) {
+                            {
+                                LARGE_INTEGER q; QueryPerformanceCounter(&q);
+                                const double gapMs = (double)(q.QuadPart - capLastQpc[i]) * 1000.0 / (double)qpcFreq.QuadPart;
+                                if (gapMs > 300.0 && capLastQpc[i]) {
+                                    dbglog::Errorf("DIAG IN %d: capture packet gap %.0f ms (lastWasSilent=%d, nowSilent=%d)",
+                                                   i + 1, gapMs, (int)capLastSilent[i], (int)((flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0));
+                                }
+                                capLastQpc[i] = q.QuadPart;
+                                capLastSilent[i] = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
+                                capGapReported[i] = false;
+                                ++capPkts[i];
+                            }
                             if (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) ++capGlitch[i];
                             if (numFrames > 0) {
                                 if (tempIn.size() < numFrames * 2) tempIn.resize(numFrames * 2);
@@ -1299,7 +1375,7 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
 
             if (tapKind == 0) m_tapPos.store(tapPos, std::memory_order_release);
 
-            // 2. Determine master clock frames to advance based on active outputs (or 480 frames = 10ms)
+            // 2. Determine master clock frames to advance based on active outputs (or 240 frames = 5ms)
             UINT32 masterFrames = 0;
             for (int o = 0; o < numOut; ++o) {
                 if (renders[o].render && renders[o].client) {

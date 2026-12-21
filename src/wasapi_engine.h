@@ -220,7 +220,7 @@ public:
 
     // Auto-heal: called when the OS changes an endpoint's format/state
     // (e.g. toggling Spatial Sound) so the audio loop reopens all streams.
-    void RequestStreamsReopen() { m_streamsDirty.store(true); }
+        void RequestStreamsReopen() { m_streamsDirty.store(true); }
 
     // ---- Auto strip management (device hot-plug) ----
     // A background watcher keeps strips in sync with the endpoints Windows
@@ -230,6 +230,30 @@ public:
     void PopulateAllEndpoints();   // one-shot: add strips for every free pair (IN + OUT)
     void SetAutoStrips(bool on) { m_autoStrips.store(on, std::memory_order_relaxed); }
     bool AutoStrips() const { return m_autoStrips.load(std::memory_order_relaxed); }
+
+    // ---- Advanced audio settings (persisted, applied on next Start) ----
+    // Buffers are kept in TENTHS OF A MILLISECOND. 0 = AUTO: the engine derives
+    // the frame count from the sample rate (IN = rate/1000 = 1 ms,
+    // OUT = rate/100 = 10 ms). Any non-zero value is the user's explicit ms*10.
+    int InBufferMs10() const { return m_inBufferMs10.load(std::memory_order_relaxed); }
+    void SetInBufferMs10(int v) { m_inBufferMs10.store(std::clamp(v, 0, 100000), std::memory_order_relaxed); }
+    int OutBufferMs10() const { return m_outBufferMs10.load(std::memory_order_relaxed); }
+    void SetOutBufferMs10(int v) { m_outBufferMs10.store(std::clamp(v, 0, 100000), std::memory_order_relaxed); }
+    // Frame counts the streams actually use: AUTO (rate/1000 IN, rate/100 OUT)
+    // or the user's milliseconds converted at the current master rate.
+    int ResolvedInFrames() const {
+        const int ms10 = m_inBufferMs10.load(std::memory_order_relaxed);
+        return (ms10 > 0) ? (int)(((long long)ms10 * MasterSampleRate()) / 10000)
+                          : (int)(MasterSampleRate() / 1000);
+    }
+    int ResolvedOutFrames() const {
+        const int ms10 = m_outBufferMs10.load(std::memory_order_relaxed);
+        return (ms10 > 0) ? (int)(((long long)ms10 * MasterSampleRate()) / 10000)
+                          : (int)(MasterSampleRate() / 100);
+    }
+    // Master sample rate in Hz (16000-320000). Default 48000.
+    uint32_t MasterSampleRate() const { return m_masterSampleRate.load(std::memory_order_relaxed); }
+    void SetMasterSampleRate(uint32_t v) { m_masterSampleRate.store(std::clamp(v, 16000u, 320000u), std::memory_order_relaxed); }
 
     // ASIO bridge (driver streaming thread <-> WASAPI engine thread), interleaved stereo L,R
     void PushAsioInputFrames(int inputCh, const float* stereo, size_t frames);   // producer: engine capture loop
@@ -282,10 +306,15 @@ private:
     int  AddFreePairsForDevices(bool isInput);
     void DeviceWatcherLoop();
 
-    // Windows default-device volume sync (bound/unbound on the audio thread only)
+        // Windows default-device volume sync (bound/unbound on the audio thread only)
     void* m_epVol = nullptr;        // IAudioEndpointVolume*
     void* m_epNotify = nullptr;     // notification sink (owns itself via refcount)
     std::atomic<bool> m_volumeRebind{false};
     void BindWindowsVolume();
     void UnbindWindowsVolume();
+
+    // Advanced audio settings (persisted): buffers in tenths of a ms, 0 = AUTO.
+    std::atomic<int> m_inBufferMs10{0};           // IN buffer: 0 = AUTO (1 ms)
+    std::atomic<int> m_outBufferMs10{0};          // OUT buffer: 0 = AUTO (10 ms)
+    std::atomic<uint32_t> m_masterSampleRate{48000}; // Master sample rate
 };

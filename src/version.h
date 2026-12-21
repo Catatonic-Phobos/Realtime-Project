@@ -4,5 +4,5 @@
 // installer/patchbay.nsi (!define PRODUCT_VERSION) and the git tag.
 #define PATCHBAY_VERSION_A 1
 #define PATCHBAY_VERSION_B 7
-#define PATCHBAY_VERSION_C 0
-#define PATCHBAY_VERSION_W L"1.7.0"
+#define PATCHBAY_VERSION_C 2
+#define PATCHBAY_VERSION_W L"1.7.2"
