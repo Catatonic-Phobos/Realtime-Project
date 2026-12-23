@@ -114,20 +114,34 @@ struct HeaderMetrics {
     int audioTop; // where the mixer starts (below the MIDI panel, if both are on)
 };
 
+// Height budget in scale units: header + MIDI panel (when both panels show) + AUDIO strips.
+constexpr float kHeaderUnits = 66.0f;
+constexpr float kMidiUnits = 230.0f;
+constexpr float kAudioUnits = 320.0f;
+
 // 1.0 at ~1500px wide windows; clamped so text and controls never become
-// unreadable in small windows or bloated in full screen.
-static float ElementScale(int width) {
+// unreadable in small windows or bloated in full screen. The height also limits
+// it, so the stacked panels always fit the window (1920x1080 included).
+static float ElementScale(int width, int height, bool both) {
     float rawStripW = (width - 40 - 60) / (float)TOTAL_STRIPS();
-    return std::clamp(rawStripW / 112.0f, 0.78f, 1.35f);
+    const float units = kHeaderUnits + (both ? kMidiUnits : 0.0f) + kAudioUnits;
+    const float byHeight = height / units;
+    return std::clamp((std::min)(rawStripW / 112.0f, byHeight), 0.78f, 1.35f);
 }
 
 static HeaderMetrics ComputeHeader(const RECT& rc) {
     HeaderMetrics hm;
-    hm.scale = ElementScale(rc.right - rc.left);
-    hm.height = std::clamp((int)(66 * hm.scale), 58, 78);
+    const bool both = MidiVisible() && AudioVisible();
+    hm.scale = ElementScale(rc.right - rc.left, rc.bottom - rc.top, both);
+    hm.height = std::clamp((int)(kHeaderUnits * hm.scale), 58, 78);
     hm.audioTop = hm.height;
-    if (MidiVisible() && AudioVisible())
-        hm.audioTop += ((rc.bottom - rc.top) - hm.height) * 35 / 100;
+    if (both) {
+        // MIDI gets what its routes need; AUDIO keeps the rest (never less than its strips)
+        const int rest = (rc.bottom - rc.top) - hm.height;
+        const int midiH = (int)(kMidiUnits * hm.scale);
+        const int maxMidi = std::max(0, rest - (int)(kAudioUnits * hm.scale));
+        hm.audioTop += std::min(midiH, maxMidi);
+    }
     return hm;
 }
 
@@ -811,7 +825,10 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
                 : Color(242, 96, 225, 130);   // LED green
             for (const auto& m : marks) {
                 int ty = st.faderTrackL.top + (int)((1.0f - m.norm) * faderH);
-                DrawPixelText(g, m.label, scaleX, ty, 2.1f * s, scaleCol);
+                // Fixed 7-row cell centred on the mark: ink-centred text would shift
+                // "0", "-6", "-60" etc. by different amounts.
+                DrawPixelText(g, m.label, scaleX, ty, 2.1f * s, scaleCol,
+                              Color(), 0, true);
             }
         }
     }
@@ -1039,6 +1056,187 @@ static void PanicRestart() {
     ShellExecuteW(nullptr, L"open", L"cmd.exe", args.c_str(), nullptr, SW_HIDE);
 }
 
+// ---- Advanced Control dialog -------------------------------------------------
+// Plain modal window with child controls created through CreateWindowEx.
+// A hand-built DLGTEMPLATE was tried first but failed silently on some systems
+// (dialog never appeared), so this uses the far more robust window approach.
+struct AdvCtlState {
+    HWND parent = nullptr;
+    HWND inCombo = nullptr, outCombo = nullptr, srCombo = nullptr;
+    std::vector<int> inVals, outVals, srVals;
+};
+
+static LRESULT CALLBACK AdvCtlProc(HWND hDlg, UINT msg, WPARAM wp, LPARAM lp) {
+    AdvCtlState* st = (AdvCtlState*)GetWindowLongPtrW(hDlg, GWLP_USERDATA);
+    switch (msg) {
+        case WM_CREATE:
+            SetWindowLongPtrW(hDlg, GWLP_USERDATA, (LONG_PTR)((CREATESTRUCTW*)lp)->lpCreateParams);
+            return 0;
+        case WM_COMMAND: {
+            if (!st) break;
+            const int id = LOWORD(wp);
+            if (id == 1) {   // Apply
+                const int i = (int)SendMessageW(st->inCombo, CB_GETCURSEL, 0, 0);
+                const int o = (int)SendMessageW(st->outCombo, CB_GETCURSEL, 0, 0);
+                const int s = (int)SendMessageW(st->srCombo, CB_GETCURSEL, 0, 0);
+                const int inMs10  = (i >= 0 && i < (int)st->inVals.size())  ? st->inVals[i]  : 0;
+                const int outMs10 = (o >= 0 && o < (int)st->outVals.size()) ? st->outVals[o] : 0;
+                const int srV     = (s >= 0 && s < (int)st->srVals.size())  ? st->srVals[s]  : 0;
+                if (g_engine && srV > 0) {   // 0 (Auto) is a valid buffer choice
+                    g_engine->SetInBufferMs10(inMs10);
+                    g_engine->SetOutBufferMs10(outMs10);
+                    g_engine->SetMasterSampleRate((uint32_t)srV);
+                    SaveUiPref(L"InBufferMs10", inMs10);
+                    SaveUiPref(L"OutBufferMs10", outMs10);
+                    SaveUiPref(L"MasterSampleRate", srV);
+                }
+                DestroyWindow(hDlg);
+                return 0;
+            }
+            if (id == 2) { DestroyWindow(hDlg); return 0; }   // Cancel
+            if (id == 3) {   // Auto: buffers follow the sample rate again (SR untouched)
+                auto sel = [](HWND cb, const std::vector<int>& vals, int v) {
+                    for (int k = 0; k < (int)vals.size(); ++k)
+                        if (vals[k] == v) { SendMessageW(cb, CB_SETCURSEL, (WPARAM)k, 0); return; }
+                };
+                sel(st->inCombo, st->inVals, 0);
+                sel(st->outCombo, st->outVals, 0);
+                return 0;
+            }
+            break;
+        }
+        case WM_CLOSE:
+            DestroyWindow(hDlg);
+            return 0;
+    }
+    return DefWindowProcW(hDlg, msg, wp, lp);
+}
+
+static void ShowAdvancedControlDialog(HWND hwnd) {
+    if (!g_engine) return;
+
+    // Option lists (buffer values are tenths of a millisecond; 0 = Auto)
+    AdvCtlState state;
+    state.parent = hwnd;
+    // Buffers are picked in milliseconds (stored as tenths of a ms): 0 = Auto,
+    // then 1 ms steps. The frame count is derived from the sample rate on
+    // Apply, so the list is rate independent. IN: 0 and 1..10 ms.
+    state.inVals.push_back(0);
+    for (int ms = 1; ms <= 10; ++ms) state.inVals.push_back(ms * 10);
+
+    // OUT: 0 and 1..30 ms (5 ms = 240 frames @ 48 kHz, the low-latency sweet spot).
+    state.outVals.push_back(0);
+    for (int ms = 1; ms <= 30; ++ms) state.outVals.push_back(ms * 10);
+
+    state.srVals = { 16000, 22050, 24000, 32000, 44100, 48000,
+                     88200, 96000, 176400, 192000, 352800, 320000 };
+
+    // Register the window class once
+    static bool s_registered = false;
+    if (!s_registered) {
+        WNDCLASSEXW wc = {};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = AdvCtlProc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.hCursor = LoadCursorW(nullptr, (LPCWSTR)IDC_ARROW);
+        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+        wc.lpszClassName = L"PatchbayAdvCtl";
+        RegisterClassExW(&wc);
+        s_registered = true;
+    }
+
+    // Size the frame around the client area and centre it on the mixer
+    const int clientW = 372, clientH = 236;
+    RECT want = { 0, 0, clientW, clientH };
+    const DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
+    const DWORD exStyle = WS_EX_DLGMODALFRAME | WS_EX_CONTROLPARENT;
+    AdjustWindowRectEx(&want, style, FALSE, exStyle);
+    const int W = want.right - want.left, H = want.bottom - want.top;
+    RECT pr; GetWindowRect(hwnd, &pr);
+    const int X = pr.left + ((pr.right - pr.left) - W) / 2;
+    const int Y = pr.top + ((pr.bottom - pr.top) - H) / 2;
+
+    HWND hDlg = CreateWindowExW(exStyle, L"PatchbayAdvCtl", TR(T_AdvancedControl),
+                                style | WS_VISIBLE, X, Y, W, H,
+                                hwnd, nullptr, GetModuleHandleW(nullptr), &state);
+    if (!hDlg) return;
+
+    HFONT font = CreateFontW(-15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                             DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+    SendMessageW(hDlg, WM_SETFONT, (WPARAM)font, TRUE);
+
+    auto mkLabel = [&](const wchar_t* t, int x, int y, int cw, int ch) {
+        HWND h = CreateWindowExW(0, L"STATIC", t, WS_CHILD | WS_VISIBLE | SS_LEFT,
+                                 x, y, cw, ch, hDlg, nullptr, GetModuleHandleW(nullptr), nullptr);
+        SendMessageW(h, WM_SETFONT, (WPARAM)font, TRUE);
+    };
+    auto mkCombo = [&](int id, int x, int y, int cw) {
+        HWND h = CreateWindowExW(0, L"COMBOBOX", L"",
+                                 WS_CHILD | WS_VISIBLE | CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+                                 x, y, cw, 240, hDlg, (HMENU)(INT_PTR)id, GetModuleHandleW(nullptr), nullptr);
+        SendMessageW(h, WM_SETFONT, (WPARAM)font, TRUE);
+        return h;
+    };
+    auto mkButton = [&](const wchar_t* t, int id, int x, int y, int cw, int ch, DWORD extra) {
+        HWND h = CreateWindowExW(0, L"BUTTON", t, WS_CHILD | WS_VISIBLE | WS_TABSTOP | extra,
+                                 x, y, cw, ch, hDlg, (HMENU)(INT_PTR)id, GetModuleHandleW(nullptr), nullptr);
+        SendMessageW(h, WM_SETFONT, (WPARAM)font, TRUE);
+    };
+    auto fill = [&](HWND cb, const std::vector<int>& vals, int cur, bool asMs) {
+        int sel = 0;
+        for (int k = 0; k < (int)vals.size(); ++k) {
+            std::wstring s;
+            if (asMs) {
+                if (vals[k] == 0) {
+                    s = TR(T_AutoDetect);
+                } else {
+                    const int whole = vals[k] / 10, tenth = vals[k] % 10;
+                    s = (tenth == 0) ? (std::to_wstring(whole) + L" ms")
+                                     : (std::to_wstring(whole) + L"." + std::to_wstring(tenth) + L" ms");
+                }
+            } else {
+                s = std::to_wstring(vals[k]);
+            }
+            SendMessageW(cb, CB_ADDSTRING, 0, (LPARAM)s.c_str());
+            if (vals[k] == cur) sel = k;
+        }
+        SendMessageW(cb, CB_SETCURSEL, (WPARAM)sel, 0);
+    };
+
+    mkLabel(TR(T_INBufferSize), 16, 22, 156, 20);
+    state.inCombo = mkCombo(101, 178, 18, 178);
+    mkLabel(TR(T_OUTBufferSize), 16, 60, 156, 20);
+    state.outCombo = mkCombo(102, 178, 56, 178);
+    mkLabel(TR(T_SampleRate), 16, 98, 156, 20);
+    state.srCombo = mkCombo(103, 178, 94, 178);
+
+    fill(state.inCombo, state.inVals, g_engine->InBufferMs10(), true);
+    fill(state.outCombo, state.outVals, g_engine->OutBufferMs10(), true);
+    fill(state.srCombo, state.srVals, (int)g_engine->MasterSampleRate(), false);
+
+    mkButton(TR(T_AutoDetect), 3, 16, 138, 96, 30, 0);
+    mkButton(TR(T_Apply), 1, 176, 138, 84, 30, BS_DEFPUSHBUTTON);
+    mkButton(TR(T_Cancel), 2, 268, 138, 84, 30, 0);
+
+    mkLabel(TR(T_AdvancedHint), 16, 178, 340, 44);
+
+    // Modal loop: keep the mixer disabled until the dialog closes. The mixer's
+    // WM_TIMER messages still dispatch, so the meters keep animating.
+    EnableWindow(hwnd, FALSE);
+    SetForegroundWindow(hDlg);
+    MSG msg;
+    while (IsWindow(hDlg) && GetMessageW(&msg, nullptr, 0, 0)) {
+        if (!IsDialogMessageW(hDlg, &msg)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    EnableWindow(hwnd, TRUE);
+    SetForegroundWindow(hwnd);
+    if (font) DeleteObject(font);
+}
+
 static void TriggerUpdateCheck(HWND hwnd) {
     g_updateUiResult = {};
     std::thread([hwnd]() {
@@ -1085,8 +1283,9 @@ static void HandleMenuCommand(HWND hwnd, int cmd) {
         case 1003: TriggerUpdateCheck(hwnd); return;            // File > Update
         case 1004: ExitApplication(hwnd); return;               // File > Exit
         case 1101: OpenSoundControlPanel(); break;              // Settings > Rename Soundcards
-        case 1102: ToggleAutostart(); break;                    // Settings > Start with Windows
+                case 1102: ToggleAutostart(); break;                    // Settings > Start with Windows
         case 1103: PanicRestart(); return;                      // Settings > Panic / Restart
+        case 1104: ShowAdvancedControlDialog(hwnd); break;      // Settings > Advanced Control
         case 1301: if (g_skin != SKIN_CLASSIC)   { g_skin = SKIN_CLASSIC;   SaveUiPref(L"Skin", SKIN_CLASSIC); } break;
         case 1302: if (g_skin != SKIN_RATPAJAMA) { g_skin = SKIN_RATPAJAMA; SaveUiPref(L"Skin", SKIN_RATPAJAMA); } break;
         default:
@@ -1135,9 +1334,11 @@ static void ShowMenuBarMenu(HWND hwnd, int menuIdx) {
                         (LPCWSTR)(intptr_t)(g_menuItems.size() - 1));
             for (int i = 0; i < kLangCount; ++i) {
                 g_menuItems.push_back({ kLangNames[i], g_lang == i, false, false });
-                AppendMenuW(hLang, MF_OWNERDRAW, (UINT_PTR)(1500 + i),
+                                AppendMenuW(hLang, MF_OWNERDRAW, (UINT_PTR)(1500 + i),
                             (LPCWSTR)(intptr_t)(g_menuItems.size() - 1));
             }
+            sep();
+            add(TR(T_AdvancedControl), 1104);
             sep();
             add(TR(T_Panic), 1103);
             break;

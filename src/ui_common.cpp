@@ -3,6 +3,7 @@
 #include <shlobj.h>
 #include "ui_common.h"
 #include "i18n.h"
+#include "wasapi_engine.h"
 #include <cstdint>
 #include <cstring>
 
@@ -49,6 +50,13 @@ void LoadUiPrefs() {
             g_skin = (int)v;
         else if (RegQueryValueExW(k, L"Theme", nullptr, nullptr, (LPBYTE)&v, &cb) == ERROR_SUCCESS && v <= 1)
             g_skin = (int)v; // pre-1.2 key: Theme and Skin used to be separate toggles
+        // Advanced audio settings (applied to engine on next Start)
+        if (RegQueryValueExW(k, L"InBufferMs10", nullptr, nullptr, (LPBYTE)&v, &cb) == ERROR_SUCCESS)
+            WasapiEngine::Instance().SetInBufferMs10((int)v);
+        if (RegQueryValueExW(k, L"OutBufferMs10", nullptr, nullptr, (LPBYTE)&v, &cb) == ERROR_SUCCESS)
+            WasapiEngine::Instance().SetOutBufferMs10((int)v);
+        if (RegQueryValueExW(k, L"MasterSampleRate", nullptr, nullptr, (LPBYTE)&v, &cb) == ERROR_SUCCESS)
+            WasapiEngine::Instance().SetMasterSampleRate(v);
         RegCloseKey(k);
     }
 }

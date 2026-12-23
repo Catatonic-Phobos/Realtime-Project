@@ -65,6 +65,14 @@ enum {
     T_PatchFiles,
     T_AllFiles,
     T_UdpBusy,
+    T_AdvancedControl,
+    T_INBufferSize,
+    T_OUTBufferSize,
+    T_SampleRate,
+    T_AutoDetect,
+    T_Apply,
+    T_Cancel,
+    T_AdvancedHint,
     T_StringCount
 };
 
@@ -258,6 +266,34 @@ inline const wchar_t* const kStrings[T_StringCount][kLangCount] = {
     // T_UdpBusy
     { L"(UDP busy)", L"(UDP ocupada)", L"(UDP ocupado)", L"(UDP occupé)", L"(UDP belegt)",
       L"(UDP занят)", L"（UDP 占用）", L"（UDP 使用中）", L"(UDP مشغول)", L"(UDP व्यस्त)" },
+    // T_AdvancedControl
+    { L"Advanced Control", L"Controle Avançado", L"Control Avanzado", L"Contrôle Avancé",
+      L"Erweiterte Steuerung", L"Расширенные настройки", L"高级控制", L"詳細設定",
+      L"التحكم المتقدم", L"उन्नत नियंत्रण" },
+    // T_INBufferSize
+    { L"IN Buffer (frames)", L"Buffer IN (frames)", L"Buffer IN (frames)", L"Buffer IN (frames)",
+      L"IN Puffer (Frames)", L"Буфер IN (кадров)", L"IN 缓冲区 (帧)", L"IN バッファ (フレーム)",
+      L"مخزن IN (إطارات)", L"IN बफर (फ्रेम)" },
+    // T_OUTBufferSize
+    { L"OUT Buffer (frames)", L"Buffer OUT (frames)", L"Buffer OUT (frames)", L"Buffer OUT (frames)",
+      L"OUT Puffer (Frames)", L"Буфер OUT (кадров)", L"OUT 缓冲区 (帧)", L"OUT バッファ (フレーム)",
+      L"مخزن OUT (إطارات)", L"OUT बफर (फ्रेम)" },
+    // T_SampleRate
+    { L"Sample Rate (Hz)", L"Taxa de Amostragem (Hz)", L"Frecuencia de Muestreo (Hz)", L"Fréquence d'échantillonnage (Hz)",
+      L"Abtastrate (Hz)", L"Частота дискретизации (Гц)", L"采样率 (Hz)", L"サンプルレート (Hz)",
+      L"معدل العينة (هرتز)", L"नमूना दर (Hz)" },
+    // T_AutoDetect
+    { L"Auto", L"Auto", L"Auto", L"Auto",
+      L"Auto", L"Авто", L"自动", L"自動",
+      L"تلقائي", L"स्वचालित" },
+    // T_Apply
+    { L"Apply", L"Aplicar", L"Aplicar", L"Appliquer",
+      L"Anwenden", L"Применить", L"应用", L"適用",
+      L"تطبيق", L"लागू करें" },
+    // T_Cancel
+    { L"Cancel", L"Cancelar", L"Cancelar", L"Annuler",
+      L"Abbrechen", L"Отмена", L"取消", L"キャンセル",
+      L"إلغاء", L"रद्द करें" },
 };
 
 inline const wchar_t* TR(int id) { return kStrings[id][g_lang]; }

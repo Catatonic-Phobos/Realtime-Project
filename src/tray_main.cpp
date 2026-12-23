@@ -73,7 +73,7 @@ void AskToUpdate() {
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (msg == WM_TRAYICON) {
-        if (lParam == WM_LBUTTONDBLCLK) {
+        if (lParam == WM_LBUTTONUP || lParam == WM_LBUTTONDBLCLK) {
             OpenPanel();
         } else if (lParam == WM_RBUTTONUP) {
             POINT pt;
