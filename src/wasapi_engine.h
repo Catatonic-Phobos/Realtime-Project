@@ -70,6 +70,7 @@ struct OutputChannelConfig {
     bool mutedL = false;
     bool mutedR = false;
     bool faderLock = false;   // padlock under the faders: L and R move together
+    bool toMaster = false;    // also summed into the MASTER bus (SAMPLER cable)
     float peakL = 0.0f;
     float peakR = 0.0f;
 

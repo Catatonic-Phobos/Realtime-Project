@@ -341,11 +341,6 @@ void WasapiEngine::DropVirtualStrips() {
         if (IsVirtualDevice(false, m_inputs[i].inputDeviceIndex)) {
             m_inputs[i].inputDeviceIndex = -1; m_inputs[i].channelOffset = 0;
         }
-    const int nOut = m_numOutputs.load(std::memory_order_relaxed);
-    for (int o = 0; o < nOut; ++o)
-        if (IsVirtualDevice(true, m_outputs[o].outputDeviceIndex)) {
-            m_outputs[o].outputDeviceIndex = -1; m_outputs[o].channelOffset = 0;
-        }
 }
 
 std::vector<AudioDeviceInfo> WasapiEngine::GetInputDevices() const {
@@ -784,6 +779,8 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                                     if (k != i && m_inputs[k].inputDeviceIndex == devIdx) alone = false;
                                 if (m_exclusive.load() && !isReturn && !alone)
                                     dbglog::Writef("openStreams: cap[%d] shared (endpoint used by more than one strip)", i);
+                                dbglog::Writef("openStreams: cap[%d] dev=%d cable=%d exclusiveMode=%d alone=%d return=%d",
+                                               i, devIdx, (int)virtualCable, (int)m_exclusive.load(), (int)alone, (int)isReturn);
                                 if (m_exclusive.load() && !isReturn && alone && !virtualCable) {
                                     const HRESULT hrX = excl::Open(pDev, &captures[i].client, masterRate, true,
                                                                    captures[i].channels, captures[i].fmt);
@@ -935,6 +932,8 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                                 if (devIdx == returnDev) alone = false;
                                 if (m_exclusive.load() && !alone)
                                     dbglog::Writef("openStreams: rend[%d] shared (endpoint also used by another strip or the Return)", o);
+                                dbglog::Writef("openStreams: rend[%d] dev=%d cable=%d exclusiveMode=%d alone=%d",
+                                               o, devIdx, (int)virtualCable, (int)m_exclusive.load(), (int)alone);
                                 if (m_exclusive.load() && alone && !virtualCable) {
                                     const HRESULT hrX = excl::Open(pDev, &renders[o].client, masterRate, false,
                                                                    renders[o].channels, renders[o].fmt);
@@ -978,6 +977,78 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                 }
             }
             }   // pass
+        };
+
+        // MASTER bus: OUT strips with toMaster are summed here and written to the
+        // SAMPLER cable (the MASTER input), in shared mode.
+        IAudioClient* mClient = nullptr;
+        IAudioRenderClient* mRender = nullptr;
+        UINT32 mBufFrames = 0;
+        std::wstring mDevId;
+        std::vector<float> masterBus(4096 * 2, 0.0f);
+        UINT32 masterBusFrames = 0;
+        auto releaseMaster = [&]() {
+            if (mClient) mClient->Stop();
+            if (mRender) { mRender->Release(); mRender = nullptr; }
+            if (mClient) { mClient->Release(); mClient = nullptr; }
+            mDevId.clear();
+        };
+        auto openMaster = [&]() {
+            std::wstring wantId;
+            std::vector<AudioDeviceInfo> outputDevices;
+            {
+                std::lock_guard<std::mutex> lk(m_devicesMutex);
+                outputDevices = m_outputDevices;
+            }
+            static bool masterDevicesLogged = false;
+            if (!masterDevicesLogged) {
+                for (const auto& d : outputDevices)
+                    dbglog::Errorf("openMaster: render endpoint dev=%ls name=%ls", d.id.c_str(), d.name.c_str());
+                masterDevicesLogged = true;
+            }
+            for (const auto& d : outputDevices)
+                if (d.name.find(L"SAMPLER") != std::wstring::npos ||
+                    d.name.find(L"CABLE Input") != std::wstring::npos) {
+                    wantId = d.id;
+                    break;
+                }
+            if (wantId.empty()) {
+                std::wstring vbId;
+                int vbCount = 0;
+                for (const auto& d : outputDevices)
+                    if (d.name.find(L"VB-Audio") != std::wstring::npos) {
+                        vbId = d.id;
+                        ++vbCount;
+                    }
+                if (vbCount == 1) wantId = vbId;
+            }
+            if (wantId.empty()) {
+                static bool masterNotFoundLogged = false;
+                if (!masterNotFoundLogged) {
+                    dbglog::Errorf("openMaster: SAMPLER/CABLE Input/unique VB-Audio render endpoint not found");
+                    masterNotFoundLogged = true;
+                }
+                return;
+            }
+            if (!mDevId.empty() && wantId == mDevId && mClient) return;
+            releaseMaster();
+            IMMDevice* pDev = nullptr;
+            if (SUCCEEDED(pEnum->GetDevice(wantId.c_str(), &pDev)) && pDev) {
+                if (SUCCEEDED(pDev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)&mClient)) && mClient) {
+                    const DWORD flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+                    if (SUCCEEDED(mClient->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, hnsOutputDuration, 0, &wfx, nullptr)) &&
+                        SUCCEEDED(mClient->GetBufferSize(&mBufFrames)) &&
+                        SUCCEEDED(mClient->GetService(__uuidof(IAudioRenderClient), (void**)&mRender)) &&
+                        SUCCEEDED(mClient->Start())) {
+                        mDevId = wantId;
+                        dbglog::Errorf("openMaster: SAMPLER cable open, buf=%u dev=%ls", mBufFrames, wantId.c_str());
+                    } else {
+                        dbglog::Errorf("openMaster: SAMPLER cable could not be opened");
+                        releaseMaster();
+                    }
+                }
+                pDev->Release();
+            }
         };
 
         std::vector<float> tempIn(4096 * 2, 0.0f);
@@ -1163,6 +1234,7 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                 }
             }
             openStreams();
+            openMaster();
 
             {
                 int open = 0, exclusive = 0;
@@ -1217,6 +1289,7 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                     renders[o].deviceIdx = -1;
                 }
                 openStreams();
+                openMaster();
             }
 
             // Volume sync: default-device changes rebind; Master fader/mute
@@ -1342,26 +1415,29 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                                         maxPeakSinceBeat[i][0] = std::max(maxPeakSinceBeat[i][0], std::fabs(tempIn[f * 2]));
                                         maxPeakSinceBeat[i][1] = std::max(maxPeakSinceBeat[i][1], std::fabs(tempIn[f * 2 + 1]));
                                     }
-                                    if (feedOuts) {
-                                        // EQ only on the copy that goes to the OUT strips;
-                                        // the DAW feed below stays untouched
+                                    // Gate + EQ, computed once per block. The OUT strips always get it;
+                                    // the DAW gets it too, except the Return (loopback stays clean).
+                                    const bool procDaw = feedDaw && i != ReturnIndex();
+                                    if (feedOuts || procDaw) {
                                         eqIn[i].Update(m_inputs[i].eq, (double)masterRate);
                                         if (eqIn[i].Active() || gateShut) {
                                             eqTmp.assign(tempIn.begin(), tempIn.begin() + (size_t)numFrames * 2);
                                             if (gateShut)
                                                 for (UINT32 f = 0; f < numFrames; ++f) { eqTmp[f * 2] *= gateG[f]; eqTmp[f * 2 + 1] *= gateG[f]; }
                                             if (eqIn[i].Active()) eqIn[i].Process(eqTmp.data(), numFrames);
-                                            captures[i].ring.Push(eqTmp.data(), numFrames);
+                                            if (feedOuts) captures[i].ring.Push(eqTmp.data(), numFrames);
+                                            if (procDaw) PushAsioInputFrames(i, eqTmp.data(), numFrames);
                                         } else {
-                                            captures[i].ring.Push(tempIn.data(), numFrames);
+                                            if (feedOuts) captures[i].ring.Push(tempIn.data(), numFrames);
+                                            if (procDaw) PushAsioInputFrames(i, tempIn.data(), numFrames);
                                         }
                                     }
+                                    if (feedDaw && !procDaw) PushAsioInputFrames(i, tempIn.data(), numFrames);
                                 } else {
                                     std::fill_n(tempIn.begin(), numFrames * 2, 0.0f);
                                     if (feedOuts) captures[i].ring.Push(tempIn.data(), numFrames);
+                                    if (feedDaw) PushAsioInputFrames(i, tempIn.data(), numFrames);   // silence
                                 }
-                                // Feed the ASIO bridge with the same post-gain/mute signal
-                                if (feedDaw) PushAsioInputFrames(i, tempIn.data(), numFrames);
                             }
                             captures[i].capture->ReleaseBuffer(numFrames);
                         } else {
@@ -1386,6 +1462,13 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                     }
                 }
             }
+            if (mRender && mClient) {
+                UINT32 padding = 0;
+                if (SUCCEEDED(mClient->GetCurrentPadding(&padding))) {
+                    UINT32 avail = (mBufFrames > padding) ? mBufFrames - padding : 0;
+                    if (avail > masterFrames) masterFrames = avail;
+                }
+            }
             if (masterFrames == 0) {
                 Sleep(2);
                 continue;
@@ -1397,6 +1480,8 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
             if (tempIn.size() < masterFrames * 2) tempIn.resize(masterFrames * 2);
 
             // 3. Mix routed inputs into each active output
+            std::fill_n(masterBus.begin(), std::min<size_t>(masterBus.size(), (size_t)masterFrames * 2), 0.0f);
+            masterBusFrames = 0;
             for (int o = 0; o < numOut; ++o) {
                 float pL = m_outputs[o].peakL * 0.88f;
                 float pR = m_outputs[o].peakR * 0.88f;
@@ -1458,6 +1543,16 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                                 maxOutPeakSinceBeat[o][0] = std::max(maxOutPeakSinceBeat[o][0], std::fabs(tempOut[f * 2]));
                                 maxOutPeakSinceBeat[o][1] = std::max(maxOutPeakSinceBeat[o][1], std::fabs(tempOut[f * 2 + 1]));
                             }
+                            if (m_outputs[o].toMaster) {
+                                bool returnMonRoutedToThisOut = false;
+                                const int returnIdx = ReturnIndex();
+                                if (returnIdx >= 0 && m_inputs[returnIdx].monitor == MonitorState::On)
+                                    returnMonRoutedToThisOut = m_inputs[returnIdx].routedTo[o];
+                                if (!returnMonRoutedToThisOut) {
+                                    for (UINT32 f = 0; f < toWrite * 2; ++f) masterBus[f] += tempOut[f];
+                                    masterBusFrames = std::max(masterBusFrames, toWrite);
+                                }
+                            }
                             BYTE* pData = nullptr;
                             if (SUCCEEDED(renders[o].render->GetBuffer(toWrite, &pData)) && pData) {
                                 const int rch = renders[o].channels;
@@ -1485,6 +1580,25 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
                 m_outputs[o].peakR = std::clamp(pR, 0.0f, 1.0f);
             }
 
+            // MASTER bus out to the SAMPLER cable
+            if (mRender && mClient && masterBusFrames > 0) {
+                UINT32 mPad = 0;
+                if (SUCCEEDED(mClient->GetCurrentPadding(&mPad)) && mPad < mBufFrames) {
+                    const UINT32 n = std::min(mBufFrames - mPad, masterBusFrames);
+                    BYTE* pd = nullptr;
+                    if (n > 0 && SUCCEEDED(mRender->GetBuffer(n, &pd)) && pd) {
+                        for (size_t k = 0; k < (size_t)n * 2; ++k) masterBus[k] = std::clamp(masterBus[k], -1.0f, 1.0f);
+                        excl::FromFloat(masterBus.data(), excl::Fmt::F32, (size_t)n * 2, pd);
+                        mRender->ReleaseBuffer(n, 0);
+                        static bool masterWriteLogged = false;
+                        if (!masterWriteLogged) {
+                            dbglog::Writef("master: first write to SAMPLER frames=%u pad=%u", n, mPad);
+                            masterWriteLogged = true;
+                        }
+                    }
+                }
+            }
+
             if (tapKind == 1) m_tapPos.store(tapPos, std::memory_order_release);
 
             Sleep(1);
@@ -1498,6 +1612,7 @@ bool WasapiEngine::Start(uint32_t sampleRate, uint32_t bufferFrames) {
             if (renders[o].client) { renders[o].client->Stop(); renders[o].client->Release(); }
             if (renders[o].render) renders[o].render->Release();
         }
+        releaseMaster();
         UnbindWindowsVolume();
         if (pEnum) pEnum->Release();
         if (hTask) AvRevertMmThreadCharacteristics(hTask);

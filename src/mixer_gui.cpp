@@ -102,6 +102,7 @@ struct StripLayout {
     RECT lockBtn;    // padlock between M-L and M-R (OUT strips): links the two faders
     RECT monitorBtn; // tri-state monitor button (input strips only)
     RECT monoToggle; // static MONO/STEREO channel fold (input strips only)
+    RECT streamBtn;  // MASTER: immediate OUT-to-stream selection
 };
 
 constexpr int kMaxGuiStrips = WasapiEngine::MAX_INPUTS + WasapiEngine::MAX_OUTPUTS + 1;
@@ -192,6 +193,7 @@ static void ComputeLayout(const RECT& rc, const HeaderMetrics& hm, StripLayout o
         int faderTop = st.jackCenter.y + (int)(28 * s);
         int faderBottom = st.monoToggle.top - (int)(14 * s);
         if (faderBottom - faderTop < (int)(80 * s)) faderBottom = faderTop + (int)(80 * s);
+        st.streamBtn = i == numIn + numOut ? st.deviceBtn : RECT{};
         st.faderTrackL = { leftX - (int)(4 * s), faderTop, leftX + (int)(4 * s), faderBottom };
         st.faderTrackR = { rightX - (int)(4 * s), faderTop, rightX + (int)(4 * s), faderBottom };
         st.muteBtnL = { leftX - btnW, st.monitorBtn.top, leftX + btnW, st.monitorBtn.bottom };
@@ -222,12 +224,15 @@ static RECT GroupBoxRect(const StripLayout* strips, int first, int count, float 
 }
 
 // Full (untruncated) device name for a strip; empty when there is nothing to show.
-// MASTER button: WASAPI Exclusive is always on; the count shows how many streams
-// got it (the rest are devices that refuse it, e.g. 44.1 kHz only or loopback)
-static std::wstring MasterModeLabel() {
-    if (!g_engine) return L"EXCLUSIVE";
-    return L"EXCLUSIVE " + std::to_wstring(g_engine->ExclusiveStreams()) + L"/" +
-           std::to_wstring(g_engine->OpenStreams());
+static std::wstring MasterStreamLabel() {
+    if (!g_engine) return L"STREAM";
+    std::wstring selected;
+    for (int o = 0; o < g_engine->NumOutputs(); ++o) {
+        if (!g_engine->GetOutputChannel(o).toMaster) continue;
+        if (!selected.empty()) selected += L", ";
+        selected += L"OUT " + std::to_wstring(o + 1);
+    }
+    return selected.empty() ? L"STREAM" : L"STREAM > " + selected;
 }
 
 static std::wstring DeviceFullName(int stripIdx) {
@@ -547,7 +552,8 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
         else if (isInput) swprintf_s(title, L"IN %d", idx + 1);
         else if (isMasterOut) swprintf_s(title, L"MASTER");
         else swprintf_s(title, L"OUT %d", idx + 1);
-        std::wstring devLabel = isMasterOut ? MasterModeLabel() : DeviceFullName(i);
+        std::wstring devLabel = isMasterOut ? L"" : DeviceFullName(i);
+        std::wstring streamLabel = isMasterOut ? MasterStreamLabel() : L"";
         const bool mono = (isInput && g_engine) && g_engine->GetInputChannel(idx).monoFold;
         const int monVal = (isInput && g_engine) ? (int)g_engine->GetInputChannel(idx).monitor : 0;
         const bool selectedJack = (isInput && g_selectedInputForPatch == idx);
@@ -589,6 +595,10 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
             mix(lockOn ? 1u : 0u);   // the padlock is part of the cached chrome
             for (wchar_t c : title) mix(c);
             for (wchar_t c : devLabel) mix(c);
+            for (wchar_t c : streamLabel) mix(c);
+            mix(g_engine ? g_engine->NumOutputs() : 0);
+            if (g_engine) for (int o = 0; o < g_engine->NumOutputs(); ++o)
+                mix(g_engine->GetOutputChannel(o).toMaster ? 1u : 0u);
         }
         StripLayerCache& layer = g_stripLayers[i];
         if (!layer.bmp || layer.sig != sig || layer.w != w || layer.h != h) {
@@ -621,8 +631,8 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
             } else {
                 SolidBrush masterBadge(pal.masterBadge);
                 Pen masterPen(pal.masterBadgeBorder, 1.0f);
-                DrawRoundRect(sg, st.deviceBtn, std::max(3, (int)(6 * s)), &masterBadge, &masterPen);
-                DrawStringFit(sg, devLabel, btnFont, st.deviceBtn, textWhite, (int)(6 * s));
+                DrawRoundRect(sg, st.streamBtn, std::max(3, (int)(6 * s)), &masterBadge, &masterPen);
+                DrawStringFit(sg, streamLabel, btnFont, st.streamBtn, textWhite, (int)(6 * s));
             }
 
             // Channel-pair selector: only for endpoints with more than one
@@ -636,10 +646,11 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
                 DrawStringFit(sg, ptxt, smallFont, st.pairBtn, textWhite, (int)(3 * s));
             }
 
-            // Jack socket
-            DrawJack(sg, st.jackCenter, std::max(7, (int)(11 * s)), Color(255, 16, 18, 22),
-                     selectedJack ? Color(255, 255, 215, 0) : Color(255, 165, 175, 190),
-                     selectedJack ? 3.0f : 2.0f);
+            // Jack socket (the MASTER uses STREAM in this position instead)
+            if (!isMasterOut)
+                DrawJack(sg, st.jackCenter, std::max(7, (int)(11 * s)), Color(255, 16, 18, 22),
+                         selectedJack ? Color(255, 255, 215, 0) : Color(255, 165, 175, 190),
+                         selectedJack ? 3.0f : 2.0f);
 
             // Dual Faders (L / R): tracks + channel letters
             int trackW = std::max(5, (int)(8 * s));
@@ -848,6 +859,31 @@ static void DrawMixer(HDC hdc, const RECT& rc) {
     }
 }
 
+static void ShowStreamMenu(HWND hwnd, POINT screenPt) {
+    if (!g_engine) return;
+
+    for (;;) {
+        HMENU hMenu = CreatePopupMenu();
+        const int numOut = g_engine->NumOutputs();
+        for (int o = 0; o < numOut; ++o) {
+            wchar_t label[32];
+            swprintf_s(label, L"OUT %d", o + 1);
+            UINT flags = MF_STRING | (g_engine->GetOutputChannel(o).toMaster ? MF_CHECKED : MF_UNCHECKED);
+            AppendMenuW(hMenu, flags, 100 + o, label);
+        }
+
+        int cmd = TrackPopupMenu(hMenu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN,
+                                 screenPt.x, screenPt.y, 0, hwnd, nullptr);
+        DestroyMenu(hMenu);
+        if (cmd < 100 || cmd >= 100 + numOut) break;
+
+        int outIdx = cmd - 100;
+        bool& toMaster = g_engine->GetOutputChannel(outIdx).toMaster;
+        toMaster = !toMaster;
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
+}
+
 static void ShowDeviceMenu(HWND hwnd, bool isInput, int channelIdx, POINT screenPt) {
     if (!g_engine) return;
     SyncMenuThemeColors();
@@ -862,11 +898,12 @@ static void ShowDeviceMenu(HWND hwnd, bool isInput, int channelIdx, POINT screen
     // Endpoints with more than one stereo pair show their channel count.
     g_menuItems.clear();
     g_menuItems.push_back({ TR(T_None) });
-    // Virtual cables are only offered on the Return strip
-    const bool isReturnStrip = isInput && channelIdx == RETURN_STRIP();
+    // Virtual cables are offered on the Return strip and on the OUT strips (to feed
+    // apps such as browsers or WhatsApp); IN strips never see them (no loop).
+    const bool allowCables = !isInput || channelIdx == RETURN_STRIP();
     std::vector<int> shown;
     for (size_t i = 0; i < devices.size(); ++i)
-        if (isReturnStrip || !g_engine->IsVirtualDevice(menuShowsOutputs, (int)i)) shown.push_back((int)i);
+        if (allowCables || !g_engine->IsVirtualDevice(menuShowsOutputs, (int)i)) shown.push_back((int)i);
     for (int i : shown) {
         std::wstring label = devices[i].name;
         int pairs = std::max(1, devices[i].channels / 2);
@@ -1436,7 +1473,7 @@ static bool LoadRoutesFromFile(WasapiEngine* engine, const wchar_t* filePath) {
         for (int i = 0; i < engine->NumInputs(); ++i) engine->GetInputChannel(i).eq = EqParams();
         for (int o = 0; o < nOut; ++o) engine->GetOutputChannel(o).eq = EqParams();
         for (int i = 0; i < engine->NumInputs(); ++i) engine->GetInputChannel(i).gate = GateParams();
-        for (int o = 0; o < nOut; ++o) { engine->GetOutputChannel(o).dyn = DynParams(); engine->GetOutputChannel(o).faderLock = false; }
+        for (int o = 0; o < nOut; ++o) { engine->GetOutputChannel(o).dyn = DynParams(); engine->GetOutputChannel(o).faderLock = false; engine->GetOutputChannel(o).toMaster = false; }
         while (std::getline(in, line)) {
             std::wistringstream iss(line);
             std::wstring type;
@@ -1513,6 +1550,10 @@ static bool LoadRoutesFromFile(WasapiEngine* engine, const wchar_t* filePath) {
                 int on = 0;
                 iss >> on;
                 engine->GetOutputChannel(idx).faderLock = on != 0;
+            } else if (type == L"TOMASTER" && idx >= 0 && idx < engine->NumOutputs()) {
+                int on = 0;
+                iss >> on;
+                engine->GetOutputChannel(idx).toMaster = on != 0;
             } else if (type == L"DYNOUT" && idx >= 0 && idx < engine->NumOutputs()) {
                 DynParams dp;
                 int ratio = dp.ratioIdx, autoMk = 1;
@@ -1694,6 +1735,8 @@ static void SaveRoutesDialog(HWND hwnd) {
     for (int o = 0; o < nOut; ++o) writeEq(L"EQOUT", o, g_engine->GetOutputChannel(o).eq);
     for (int o = 0; o < nOut; ++o)
         if (g_engine->GetOutputChannel(o).faderLock) out << L"LOCKOUT " << o << L" 1\n";
+    for (int o = 0; o < nOut; ++o)
+        if (g_engine->GetOutputChannel(o).toMaster) out << L"TOMASTER " << o << L" 1\n";
     for (int o = 0; o < nOut; ++o) {
         const DynParams& dp = g_engine->GetOutputChannel(o).dyn;
         out << L"DYNOUT " << o << L" " << dp.threshDb << L" " << dp.ratioIdx << L" " << (dp.autoMakeup ? 1 : 0) << L" " << dp.makeupDb << L"\n";
@@ -2008,6 +2051,12 @@ static LRESULT CALLBACK MixerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                     ShowDeviceMenu(hwnd, isInput, idx, screenPt);
                     return 0;
                 }
+                if (i == MASTER_STRIP() && PtInRect(&s.streamBtn, pt)) {
+                    POINT screenPt = { s.streamBtn.left, s.streamBtn.bottom };
+                    ClientToScreen(hwnd, &screenPt);
+                    ShowStreamMenu(hwnd, screenPt);
+                    return 0;
+                }
                 // Channel-pair cycle (endpoints with more than one stereo pair)
                 if (PtInRect(&s.pairBtn, pt) && i != MASTER_STRIP() && g_engine && !(wParam & (MK_SHIFT | MK_CONTROL))) {
                     if (isInput) {
@@ -2030,7 +2079,7 @@ static LRESULT CALLBACK MixerWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
                         }
                     }
                 }
-                if (PtInCircle(pt, s.jackCenter, 14)) {
+                if (i != MASTER_STRIP() && PtInCircle(pt, s.jackCenter, 14)) {
                     if (isInput) {
                         g_selectedInputForPatch = (g_selectedInputForPatch == idx) ? -1 : idx;
                     } else if (g_selectedInputForPatch >= 0 && g_engine) {
