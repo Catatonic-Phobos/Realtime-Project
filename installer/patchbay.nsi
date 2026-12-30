@@ -9,7 +9,7 @@ Unicode true
 !include "x64.nsh"
 
 !define PRODUCT_NAME      "Patchb@y"
-!define PRODUCT_VERSION   "1.7.4"
+!define PRODUCT_VERSION   "1.7.5"
 !define PRODUCT_PUBLISHER "Realtime Project"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Patchbay"
 
@@ -27,10 +27,10 @@ SetCompressor /SOLID lzma
 InstType "Full (recommended)"
 InstType "Minimal"
 
-VIProductVersion "1.7.4.0"
+VIProductVersion "1.7.5.0"
 VIAddVersionKey /LANG=1033 "ProductName" "Patchb@y"
-VIAddVersionKey /LANG=1033 "FileVersion" "1.7.4.0"
-VIAddVersionKey /LANG=1033 "ProductVersion" "1.7.4.0"
+VIAddVersionKey /LANG=1033 "FileVersion" "1.7.5.0"
+VIAddVersionKey /LANG=1033 "ProductVersion" "1.7.5.0"
 VIAddVersionKey /LANG=1033 "CompanyName" "Realtime Project"
 VIAddVersionKey /LANG=1033 "FileDescription" "Patchb@y Setup - Virtual Audio Patchbay"
 VIAddVersionKey /LANG=1033 "LegalCopyright" "(c) 2026 Realtime Project. VB-Cable by VB-Audio (downloaded at install time)."
@@ -60,12 +60,12 @@ VIAddVersionKey /LANG=1033 "LegalCopyright" "(c) 2026 Realtime Project. VB-Cable
 ; ---------------------------------------------------------------------------
 ; Section: Visual C++ runtime (required by the app; bundled, silent install)
 ; ---------------------------------------------------------------------------
-Section "Visual C++ 2015-2022 Runtime (x64)" SEC_VCR
+Section "Visual C++ v14 Runtime (x64)" SEC_VCR
     SectionIn 1 2
 
     ; vc_redist is idempotent: 0 = installed, 3010 = reboot needed,
     ; 1638 = a newer runtime is already present. Always safe to run.
-    DetailPrint "Installing Visual C++ 2015-2022 Runtime (x64)..."
+    DetailPrint "Installing Visual C++ v14 Runtime (x64)..."
     SetOutPath "$TEMP"
     File "vc_redist.x64.exe"
     ExecWait '"$TEMP\vc_redist.x64.exe" /install /quiet /norestart' $0
@@ -129,8 +129,10 @@ Section "Patchb@y (ASIO driver + audio service)" SEC_CORE
     ${EndIf}
 
     DetailPrint "Registering ASIO driver (AsioMixer6Ch)..."
+    ${DisableX64FSRedirection}
     nsExec::Exec '"$SYSDIR\regsvr32.exe" /s "$INSTDIR\AsioMixer6Ch.dll"'
     Pop $0
+    ${EnableX64FSRedirection}
     ${If} $0 != 0
         MessageBox MB_ICONEXCLAMATION|MB_OK \
             "regsvr32 returned code $0. $\nThe ASIO driver may not have been registered. $\nCheck whether Reaper sees 'Patchb@y'."
@@ -272,7 +274,7 @@ SectionEnd
 ; ---------------------------------------------------------------------------
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
     !insertmacro MUI_DESCRIPTION_TEXT ${SEC_LOOP} "Virtual MIDI ports by Tobias Erichsen, from the official package via winget (accepts its license). Needs internet."
-    !insertmacro MUI_DESCRIPTION_TEXT ${SEC_VCR} "Microsoft Visual C++ 2015-2022 runtime (x64), bundled. Required for Patchb@y to start."
+    !insertmacro MUI_DESCRIPTION_TEXT ${SEC_VCR} "Microsoft Visual C++ v14 runtime (x64), bundled. Required for Patchb@y to start."
     !insertmacro MUI_DESCRIPTION_TEXT ${SEC_CORE} "Patchb@y audio service + virtual ASIO driver. Required."
     !insertmacro MUI_DESCRIPTION_TEXT ${SEC_SM} "Start Menu shortcuts."
     !insertmacro MUI_DESCRIPTION_TEXT ${SEC_DT} "Desktop shortcut."
@@ -294,7 +296,9 @@ Section "Uninstall"
     Pop $0
 
     DetailPrint "Unregistering ASIO driver..."
+    ${DisableX64FSRedirection}
     nsExec::Exec '"$SYSDIR\regsvr32.exe" /u /s "$INSTDIR\AsioMixer6Ch.dll"'
+    ${EnableX64FSRedirection}
 
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "PatchbayTray"
 

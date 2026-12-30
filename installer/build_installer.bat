@@ -27,7 +27,7 @@ if not exist dist mkdir dist
 rem VC++ Redistributable is not stored in git (*.exe is ignored); fetch the
 rem official package when missing so a fresh clone can build the installer.
 if not exist "installer\vc_redist.x64.exe" (
-    echo [installer] Downloading Microsoft VC++ 2015-2022 redistributable ^(x64^)...
+    echo [installer] Downloading Microsoft VC++ v14 redistributable ^(x64^)...
     powershell -NoProfile -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri 'https://aka.ms/vs/17/release/vc_redist.x64.exe' -OutFile 'installer\vc_redist.x64.exe' -UseBasicParsing" || exit /b 1
 )
 
@@ -40,7 +40,7 @@ echo [installer] Compiling with %NSIS_EXE% ...
 
 rem Optional Authenticode signing (installer\sign.bat; no-op when the
 rem SIGN_CERT_SHA1 / SIGN_PFX env vars are not set).
-call "installer\sign.bat" "dist\Patchbay-Setup-1.7.4.exe"
+call "installer\sign.bat" "dist\Patchbay-Setup-1.7.5.exe"
 
-echo [installer] OK: dist\Patchbay-Setup-1.7.4.exe
+echo [installer] OK: dist\Patchbay-Setup-1.7.5.exe
 endlocal

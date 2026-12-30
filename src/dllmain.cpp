@@ -69,7 +69,9 @@ STDAPI DllCanUnloadNow() {
 
 STDAPI DllRegisterServer() {
     wchar_t modulePath[MAX_PATH] = {0};
-    GetModuleFileNameW(g_hModule, modulePath, MAX_PATH);
+    if (!GetModuleFileNameW(g_hModule, modulePath, MAX_PATH)) {
+        return HRESULT_FROM_WIN32(GetLastError());
+    }
 
     const wchar_t* clsidStr = L"{6E7B9C10-4A2D-4F1E-9B8A-1234567890AB}";
     const wchar_t* driverName = L"Patchb@y";
@@ -77,25 +79,36 @@ STDAPI DllRegisterServer() {
     // Register COM CLSID
     std::wstring clsidKey = std::wstring(L"CLSID\\") + clsidStr;
     HKEY hKey = nullptr;
-    if (RegCreateKeyExW(HKEY_CLASSES_ROOT, clsidKey.c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &hKey, nullptr) == ERROR_SUCCESS) {
-        RegSetValueExW(hKey, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(driverName), (DWORD)((wcslen(driverName) + 1) * sizeof(wchar_t)));
+    LONG err = RegCreateKeyExW(HKEY_CLASSES_ROOT, clsidKey.c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &hKey, nullptr);
+    if (err != ERROR_SUCCESS) return HRESULT_FROM_WIN32(err);
+
+    err = RegSetValueExW(hKey, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(driverName), (DWORD)((wcslen(driverName) + 1) * sizeof(wchar_t)));
+    if (err == ERROR_SUCCESS) {
         HKEY hInproc = nullptr;
-        if (RegCreateKeyExW(hKey, L"InprocServer32", 0, nullptr, 0, KEY_WRITE, nullptr, &hInproc, nullptr) == ERROR_SUCCESS) {
-            RegSetValueExW(hInproc, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(modulePath), (DWORD)((wcslen(modulePath) + 1) * sizeof(wchar_t)));
-            const wchar_t* threading = L"Apartment";
-            RegSetValueExW(hInproc, L"ThreadingModel", 0, REG_SZ, reinterpret_cast<const BYTE*>(threading), (DWORD)((wcslen(threading) + 1) * sizeof(wchar_t)));
+        err = RegCreateKeyExW(hKey, L"InprocServer32", 0, nullptr, 0, KEY_WRITE, nullptr, &hInproc, nullptr);
+        if (err == ERROR_SUCCESS) {
+            err = RegSetValueExW(hInproc, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(modulePath), (DWORD)((wcslen(modulePath) + 1) * sizeof(wchar_t)));
+            if (err == ERROR_SUCCESS) {
+                const wchar_t* threading = L"Apartment";
+                err = RegSetValueExW(hInproc, L"ThreadingModel", 0, REG_SZ, reinterpret_cast<const BYTE*>(threading), (DWORD)((wcslen(threading) + 1) * sizeof(wchar_t)));
+            }
             RegCloseKey(hInproc);
         }
-        RegCloseKey(hKey);
     }
+    RegCloseKey(hKey);
+    if (err != ERROR_SUCCESS) return HRESULT_FROM_WIN32(err);
 
     // Register in HKLM\SOFTWARE\ASIO\Patchb@y
     std::wstring asioKey = std::wstring(L"SOFTWARE\\ASIO\\") + driverName;
-    if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, asioKey.c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &hKey, nullptr) == ERROR_SUCCESS) {
-        RegSetValueExW(hKey, L"CLSID", 0, REG_SZ, reinterpret_cast<const BYTE*>(clsidStr), (DWORD)((wcslen(clsidStr) + 1) * sizeof(wchar_t)));
-        RegSetValueExW(hKey, L"Description", 0, REG_SZ, reinterpret_cast<const BYTE*>(driverName), (DWORD)((wcslen(driverName) + 1) * sizeof(wchar_t)));
-        RegCloseKey(hKey);
+    err = RegCreateKeyExW(HKEY_LOCAL_MACHINE, asioKey.c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &hKey, nullptr);
+    if (err != ERROR_SUCCESS) return HRESULT_FROM_WIN32(err);
+
+    err = RegSetValueExW(hKey, L"CLSID", 0, REG_SZ, reinterpret_cast<const BYTE*>(clsidStr), (DWORD)((wcslen(clsidStr) + 1) * sizeof(wchar_t)));
+    if (err == ERROR_SUCCESS) {
+        err = RegSetValueExW(hKey, L"Description", 0, REG_SZ, reinterpret_cast<const BYTE*>(driverName), (DWORD)((wcslen(driverName) + 1) * sizeof(wchar_t)));
     }
+    RegCloseKey(hKey);
+    if (err != ERROR_SUCCESS) return HRESULT_FROM_WIN32(err);
 
     // Migration: drop the pre-1.4.2 driver name so hosts list only Patchb@y
     RegDeleteTreeW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\ASIO\\ASIO Mixer 6Ch (WASAPI)");
